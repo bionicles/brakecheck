@@ -1,0 +1,213 @@
+# BrakeCheck
+
+**What connects, and what fights back.**
+
+BrakeCheck loads a signed gene-relationship network into
+[Relate](https://neo4j.com/) (Neo4j's embeddable graph database) and
+answers three questions about a drug by walking the graph in Cypher,
+with the published paper behind every hop it walks:
+
+1. **The path**: how does this drug's target reach the disease readout?
+2. **The pushback**: what fights that path? (inhibitory edges and
+   feedback loops touching it, everything the intervention moves, not
+   just the target)
+3. **The claim check**: a stated mechanism ("this drug works through
+   gene X") is checked against the actual signed paths, and the verdict
+   is written back into the graph as a `Claim` node linked to its
+   evidence, so the graph learns from its own queries.
+
+A causation ladder sits on top (Pearl's rungs 2 and 3): block the
+target and predict the readout's direction, then delete an edge and
+check whether the prediction still holds. The demo reports where its
+own prediction breaks instead of picking a side.
+
+These are predictions from the published graph, not clinical claims.
+Nothing here is a cure claim, and nothing comes from a private
+dataset. The entry is built only from public data (see
+[Sources](#sources)).
+
+## How we use Relate, and why
+
+Relate is the product here, not storage bolted onto a chatbot. The
+three questions are graph traversals: shortest signed paths, inhibitory
+edges outward from path nodes, feedback loops between path nodes, and a
+claim verdict written back in a transaction. A flat database or a plain
+language-model answer cannot answer the pushback question honestly,
+because it needs the wiring, not a summary of it.
+
+This implementation is Rust end to end. Relate ships as a Rust library
+(the `relate` crate), and BrakeCheck embeds it in-process: the engine
+runs inside the CLI binary, with no server and no second runtime. The
+store is a **persistent directory store, shipped in this repo**
+(`store/`, 1.9 MB), so a judge can open and inspect it cold, with no
+setup beyond the build. The claim write-back uses the crate's explicit
+transaction calls (`conn.begin()` and `conn.commit()`); Cypher
+`BEGIN`/`COMMIT` is a parse error on this version, so the code never
+uses it.
+
+## Quickstart: under five minutes, no API key
+
+Requires a stable Rust toolchain (cargo).
+
+```bash
+git clone <this repo>
+cd brakecheck
+cargo build --release
+./target/release/brakecheck-cli --edges data/edges.json check --drug DUPILUMAB --readout STAT6
+```
+
+That runs the scripted demo on the filed pair, Dupilumab, target
+IL4R, readout STAT6 in atopic eczema, against the shipped store, and
+exits 0 only if every answer matches the values measured when the
+queries were filed. The `--edges` flag points at the shipped edge list
+(the ladder reads it directly); the store defaults to `./store`. A
+second run is safe: a verdict already recorded under the same claim
+text is reported, not duplicated.
+
+```bash
+./target/release/brakecheck-cli --edges data/edges.json check --no-write   # print the verdicts, do not write them back
+./target/release/brakecheck-cli --edges data/edges.json check --drug DUPILUMAB --readout STAT6 --direction 1
+./target/release/brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene) RETURN d.name, t.symbol"
+```
+
+The free-form `query` subcommand runs one Cypher query against the
+shipped store and prints its rows.
+
+## What the demo shows (measured, not illustrative)
+
+Drug **DUPILUMAB**, target **IL4R**, readout **STAT6**:
+
+- **Q1: the path (2 hops, paper on every hop):**
+  `IL4R -ACTIVATES[PMID:8609418]-> JAK2 -ACTIVATES[PMID:10776786]-> STAT6`
+- **Q2: the pushback:** 23 `INHIBITS` edges touch the path nodes,
+  14 land directly on a path node (e.g. `CBL -INHIBITS[PMID:28676638]-> JAK2`,
+  `PTPN1 -INHIBITS[PMID:22156494]-> STAT6`), plus feedback loops
+  between the path nodes.
+- **Q3: the claim check:** "DUPILUMAB works through JAK2 to reach
+  STAT6" is **supported** (route through JAK2 is 2 hops, same as the
+  direct route). "…works through GATA3…" is **contradicted** (7 hops
+  through GATA3 against a 2-hop direct route). A claim counts as
+  supported only when the route through the claimed gene is within
+  1 hop of the best direct route. On a graph this connected, a long
+  route through almost any gene exists, so plain existence would mean
+  nothing.
+- **Ladder, rung 2 (doing):** blocking IL4R predicts STAT6 goes
+  **DOWN** along IL4R → JAK2 → STAT6 at the near-shortest horizon
+  (3 hops). Look one hop further out and it turns **ambiguous**: a
+  detour through JAK1 → STAT1 → CREBBP pushes the other way. The demo
+  says so out loud.
+- **Ladder, rung 3 (imagining):** delete the JAK2 → STAT6 edge and the
+  call is **unchanged**. A backup route carries it
+  (IL4R → IRS1 → PTPN1 ⊣ STAT6). The headline claim does not rest on
+  a single edge.
+
+## The graph
+
+| | |
+|---|---|
+| Signed edges | 70,389 (63,747 ACTIVATES, 6,642 INHIBITS) |
+| Genes | 7,093 |
+| Source rows | 86,189 published OmniPath interactions; 70,854 survived the filters below |
+
+Schema:
+
+```
+(:Gene {symbol})-[:ACTIVATES {paper, sources, pmids}]->(:Gene)
+(:Gene {symbol})-[:INHIBITS  {paper, sources, pmids}]->(:Gene)
+(:Drug {name})-[:TARGETS]->(:Gene)
+(:Drug)-[:USED_FOR]->(:Disease)
+(:Claim {text, verdict})-[:ABOUT]->(:Drug)
+(:Claim)-[:SUPPORTED_BY | :CONTRADICTED_BY]->(:Paper)
+```
+
+Paths are computed live by traversal, never stored. That is the point.
+
+### How the edges were filed
+
+From OmniPath's signed, directed human interactions. An edge enters
+the graph only if it is directed, has exactly one sign
+(`is_stimulation` xor `is_inhibition`), has gene symbols on both ends,
+carries at least one PMID in its references, and is not a self-loop.
+Rows are deduplicated on (source, target, sign), keeping the union of
+sources and PMIDs; the printed paper is the first PMID. Counts at each
+step are in `data/edges.json` (`rows_raw` 86,189 → `rows_after_filter`
+70,854 → `edges_after_dedup` 70,389). Drug, target, and disease links
+come from Open Targets (`data/opentargets_diseases.json`,
+`data/opentargets_drug_mechanisms.json`). The full ingest recipe,
+including the exact OmniPath query, is in `INGEST.md`.
+
+Rebuild it yourself:
+
+```bash
+./target/release/brakecheck-cli fetch --out-dir data   # re-download the OmniPath pull and rebuild data/edges.json
+./target/release/brakecheck-cli --edges data/edges.json load --mechanisms data/opentargets_drug_mechanisms.json
+```
+
+`load` rebuilds `store/` from the edge list and adds the drug layer;
+the shipped store is the output of that command on the shipped edge
+list. The acceptance path above uses the filed data files, so it does
+not need the network.
+
+## Tests
+
+```bash
+cargo test --release
+```
+
+The test suite ports the prototype's checks: the three questions and
+the ladder rungs asserted against the filed values above, the filed
+edge counts (70,389 edges), and an ingest check on the filtering
+rules. A changed graph fails loudly instead of quietly changing the
+story.
+
+## Project layout
+
+A Cargo workspace with two crates:
+
+- `crates/brakecheck`: the library. One module per job: `omnipath`
+  (download, filter, dedup), `opentargets` (the drug and disease
+  layer), `store` (build and open the Relate store, add the drug
+  layer), `queries` (the path, the pushback, the claim check),
+  `ladder` (sign prediction and the delete-an-edge test).
+- `crates/brakecheck-cli`: the `brakecheck-cli` binary (clap), with
+  subcommands `fetch`, `load`, `check`, and `query` over the library.
+- `data/`: the filed edge list and the Open Targets pulls.
+- `store/`: the shipped persistent Relate store (open it cold).
+- `INGEST.md`: the ingest recipe, so the load is reproducible.
+
+## A note on the engine version
+
+The port pins `relate = "=1.6.0"`, exactly, and the pin is a real-world
+one. The published 1.5.0 facade crate no longer compiles: its
+requirements on the `relate-*` sub-crates (`^1.5.0`) now float up to
+1.6.0, and 1.6.0 added error variants that the 1.5.0 facade's
+exhaustive matches do not handle. The coherent pinned set is 1.6.0, so
+that is what this repo builds against. If you bump the pin, expect to
+re-check the transaction API and the Cypher dialect notes above.
+
+## Limits, stated plainly
+
+- Predictions come from the published graph, not from patients.
+  "STAT6 goes down" means the graph says so.
+- Sign prediction is only sound where the paths agree. At 4 hops the
+  demo pair turns ambiguous, and the demo reports that instead of
+  picking a side.
+- The EGFR backup pair was probed and is ambiguous even at 3 hops for
+  STAT3, MYC and CCND1, so Dupilumab stays the demo pair.
+- Relate is young, and its version story moves fast (see the pinning
+  note above). The store format and API may change between releases.
+
+## Sources
+
+- OmniPath signed directed interactions: Turei et al., *Nature
+  Methods* 2016; 2026 update, *Nucleic Acids Research*
+  54(D1):D652–D660. https://omnipathdb.org/ Each original resource
+  keeps its own license; `sources` and `references` travel on every
+  shipped edge, so attribution travels with the data. The edge list is
+  derived, not ours.
+- Open Targets Platform: drug, target, and disease links.
+- Relate by Neo4j: the `relate` crate, version 1.6.0, from crates.io.
+
+Built for the Relate by Neo4j Hackathon ("Context, connected"),
+Devpost. Deadline December 11, 2026, 9:00 pm ET; this entry targets
+submission December 10.

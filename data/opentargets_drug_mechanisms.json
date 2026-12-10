@@ -1,0 +1,148 @@
+{
+ "CHEMBL1173655": {
+  "id": "CHEMBL1173655",
+  "name": "AFATINIB",
+  "mechanismsOfAction": {
+   "rows": [
+    {
+     "mechanismOfAction": "Epidermal growth factor receptor erbB1 inhibitor",
+     "actionType": "INHIBITOR",
+     "targets": [
+      {
+       "approvedSymbol": "EGFR",
+       "id": "ENSG00000146648"
+      }
+     ]
+    },
+    {
+     "mechanismOfAction": "Receptor protein-tyrosine kinase erbB-2 inhibitor",
+     "actionType": "INHIBITOR",
+     "targets": [
+      {
+       "approvedSymbol": "ERBB2",
+       "id": "ENSG00000141736"
+      }
+     ]
+    },
+    {
+     "mechanismOfAction": "Receptor protein-tyrosine kinase erbB-4 inhibitor",
+     "actionType": "INHIBITOR",
+     "targets": [
+      {
+       "approvedSymbol": "ERBB4",
+       "id": "ENSG00000178568"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "CHEMBL2108675": {
+  "id": "CHEMBL2108675",
+  "name": "DUPILUMAB",
+  "mechanismsOfAction": {
+   "rows": [
+    {
+     "mechanismOfAction": "Interleukin-4 receptor subunit alpha antagonist",
+     "actionType": "ANTAGONIST",
+     "targets": [
+      {
+       "approvedSymbol": "IL4R",
+       "id": "ENSG00000077238"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "CHEMBL553": {
+  "id": "CHEMBL553",
+  "name": "ERLOTINIB",
+  "mechanismsOfAction": {
+   "rows": [
+    {
+     "mechanismOfAction": "Epidermal growth factor receptor erbB1 inhibitor",
+     "actionType": "INHIBITOR",
+     "targets": [
+      {
+       "approvedSymbol": "EGFR",
+       "id": "ENSG00000146648"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "CHEMBL939": {
+  "id": "CHEMBL939",
+  "name": "GEFITINIB",
+  "mechanismsOfAction": {
+   "rows": [
+    {
+     "mechanismOfAction": "Epidermal growth factor receptor erbB1 inhibitor",
+     "actionType": "INHIBITOR",
+     "targets": [
+      {
+       "approvedSymbol": "EGFR",
+       "id": "ENSG00000146648"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "CHEMBL4558324": {
+  "id": "CHEMBL4558324",
+  "name": "LAZERTINIB",
+  "mechanismsOfAction": {
+   "rows": [
+    {
+     "mechanismOfAction": "Epidermal growth factor receptor erbB1 inhibitor",
+     "actionType": "INHIBITOR",
+     "targets": [
+      {
+       "approvedSymbol": "EGFR",
+       "id": "ENSG00000146648"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "CHEMBL4650319": {
+  "id": "CHEMBL4650319",
+  "name": "MOBOCERTINIB",
+  "mechanismsOfAction": {
+   "rows": [
+    {
+     "mechanismOfAction": "Epidermal growth factor receptor erbB1 inhibitor",
+     "actionType": "INHIBITOR",
+     "targets": [
+      {
+       "approvedSymbol": "EGFR",
+       "id": "ENSG00000146648"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "CHEMBL3353410": {
+  "id": "CHEMBL3353410",
+  "name": "OSIMERTINIB",
+  "mechanismsOfAction": {
+   "rows": [
+    {
+     "mechanismOfAction": "Epidermal growth factor receptor erbB1 inhibitor",
+     "actionType": "INHIBITOR",
+     "targets": [
+      {
+       "approvedSymbol": "EGFR",
+       "id": "ENSG00000146648"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

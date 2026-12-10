@@ -1,0 +1,12 @@
+[package]
+name = "brakecheck-cli"
+version = "0.1.0"
+edition = "2021"
+description = "BrakeCheck command line: fetch / load / check / query over the brakecheck library"
+license = "Apache-2.0"
+
+[dependencies]
+brakecheck = { path = "../brakecheck" }
+clap = { version = "4", features = ["derive"] }
+relate = "=1.6.0"
+serde_json = "1"
