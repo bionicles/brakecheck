@@ -58,7 +58,7 @@ brakecheck-cli check --drug DUPILUMAB --readout STAT6
 
 (`cargo install` puts a `brakecheck-cli` command on your path, in
 `~/.cargo/bin`. To run without installing instead:
-`cargo build --release`, then `brakecheck-cli`.)
+`cargo build --release`, then `./target/release/brakecheck-cli`.)
 
 That runs the scripted demo on the filed pair, Dupilumab, target
 IL4R, readout STAT6 in atopic eczema, against the shipped store, and
