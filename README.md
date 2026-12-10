@@ -52,9 +52,13 @@ Requires a stable Rust toolchain (cargo).
 ```bash
 git clone <this repo>
 cd brakecheck
-cargo build --release
-./target/release/brakecheck-cli check --drug DUPILUMAB --readout STAT6
+cargo install --path crates/brakecheck-cli
+brakecheck-cli check --drug DUPILUMAB --readout STAT6
 ```
+
+(`cargo install` puts a `brakecheck-cli` command on your path, in
+`~/.cargo/bin`. To run without installing instead:
+`cargo build --release`, then `brakecheck-cli`.)
 
 That runs the scripted demo on the filed pair, Dupilumab, target
 IL4R, readout STAT6 in atopic eczema, against the shipped store, and
@@ -66,9 +70,9 @@ second run is safe: a verdict already recorded under the same claim
 text is reported, not duplicated.
 
 ```bash
-./target/release/brakecheck-cli check --no-write   # print the verdicts, do not write them back
-./target/release/brakecheck-cli check --drug DUPILUMAB --readout STAT6 --direction 1
-./target/release/brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene) RETURN d.name, t.symbol"
+brakecheck-cli check --no-write   # print the verdicts, do not write them back
+brakecheck-cli check --drug DUPILUMAB --readout STAT6 --direction 1
+brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene) RETURN d.name, t.symbol"
 ```
 
 The free-form `query` subcommand runs one Cypher query against the
@@ -141,8 +145,8 @@ including the exact OmniPath query, is in `INGEST.md`.
 Rebuild it yourself:
 
 ```bash
-./target/release/brakecheck-cli fetch --out-dir data   # re-download the OmniPath pull and rebuild data/edges.json
-./target/release/brakecheck-cli load   # rebuild store/ from data/edges.json and the filed drug mechanisms
+brakecheck-cli fetch --out-dir data   # re-download the OmniPath pull and rebuild data/edges.json
+brakecheck-cli load   # rebuild store/ from data/edges.json and the filed drug mechanisms
 ```
 
 `load` rebuilds `store/` from the edge list and adds the drug layer;
