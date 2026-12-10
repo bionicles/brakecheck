@@ -95,8 +95,9 @@ Drug **DUPILUMAB**, target **IL4R**, readout **STAT6**:
 - **Ladder, rung 2 (doing):** blocking IL4R predicts STAT6 goes
   **DOWN** along IL4R → JAK2 → STAT6 at the near-shortest horizon
   (3 hops). Look one hop further out and it turns **ambiguous**: a
-  detour through JAK1 → STAT1 → CREBBP pushes the other way. The demo
-  says so out loud.
+  detour through JAK1 → STAT1 → CREBBP pushes the other way (that
+  detour is pinned by the ladder's own test; the demo states the
+  ambiguity out loud in its caveat line).
 - **Ladder, rung 3 (imagining):** delete the JAK2 → STAT6 edge and the
   call is **unchanged**. A backup route carries it
   (IL4R → IRS1 → PTPN1 ⊣ STAT6). The headline claim does not rest on
