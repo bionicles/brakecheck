@@ -3,7 +3,7 @@ name = "brakecheck"
 version = "0.1.0"
 edition = "2021"
 description = "BrakeCheck library: a signed gene network in Relate, three questions, and a causation ladder (Rust port of the Python prototype)"
-license = "Apache-2.0"
+license = "MIT"
 
 [dependencies]
 relate = "=1.6.0"

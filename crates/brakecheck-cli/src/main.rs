@@ -31,7 +31,7 @@ struct Cli {
     #[arg(long, global = true, default_value = "store")]
     store: PathBuf,
     /// Signed edge file (the ladder reads it; load builds from it).
-    #[arg(long, global = true, default_value = "../data/edges.json")]
+    #[arg(long, global = true, default_value = "data/edges.json")]
     edges: PathBuf,
     #[command(subcommand)]
     command: Command,
@@ -42,13 +42,13 @@ enum Command {
     /// Download OmniPath + Open Targets into data files.
     Fetch {
         /// Directory the data files are written to.
-        #[arg(long, default_value = "../data")]
+        #[arg(long, default_value = "data")]
         out_dir: PathBuf,
     },
     /// Build the store from the edge list and add the drug layer.
     Load {
         /// Filed Open Targets mechanisms file.
-        #[arg(long, default_value = "../data/opentargets_drug_mechanisms.json")]
+        #[arg(long, default_value = "data/opentargets_drug_mechanisms.json")]
         mechanisms: PathBuf,
     },
     /// Run the scripted demo for one drug / readout pair.

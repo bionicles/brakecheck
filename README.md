@@ -53,20 +53,21 @@ Requires a stable Rust toolchain (cargo).
 git clone <this repo>
 cd brakecheck
 cargo build --release
-./target/release/brakecheck-cli --edges data/edges.json check --drug DUPILUMAB --readout STAT6
+./target/release/brakecheck-cli check --drug DUPILUMAB --readout STAT6
 ```
 
 That runs the scripted demo on the filed pair, Dupilumab, target
 IL4R, readout STAT6 in atopic eczema, against the shipped store, and
 exits 0 only if every answer matches the values measured when the
-queries were filed. The `--edges` flag points at the shipped edge list
-(the ladder reads it directly); the store defaults to `./store`. A
+queries were filed. The defaults point at the shipped files: the store
+at `./store` and the edge list at `data/edges.json` (the ladder reads
+it directly); both can be overridden with `--store` and `--edges`. A
 second run is safe: a verdict already recorded under the same claim
 text is reported, not duplicated.
 
 ```bash
-./target/release/brakecheck-cli --edges data/edges.json check --no-write   # print the verdicts, do not write them back
-./target/release/brakecheck-cli --edges data/edges.json check --drug DUPILUMAB --readout STAT6 --direction 1
+./target/release/brakecheck-cli check --no-write   # print the verdicts, do not write them back
+./target/release/brakecheck-cli check --drug DUPILUMAB --readout STAT6 --direction 1
 ./target/release/brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene) RETURN d.name, t.symbol"
 ```
 
@@ -140,7 +141,7 @@ Rebuild it yourself:
 
 ```bash
 ./target/release/brakecheck-cli fetch --out-dir data   # re-download the OmniPath pull and rebuild data/edges.json
-./target/release/brakecheck-cli --edges data/edges.json load --mechanisms data/opentargets_drug_mechanisms.json
+./target/release/brakecheck-cli load   # rebuild store/ from data/edges.json and the filed drug mechanisms
 ```
 
 `load` rebuilds `store/` from the edge list and adds the drug layer;
