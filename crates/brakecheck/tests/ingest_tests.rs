@@ -7,7 +7,16 @@ use std::path::PathBuf;
 use brakecheck::omnipath::{self, EdgeFile};
 
 fn data_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data")
+    // Repo layout: data/ sits at the workspace root (../../data).
+    // The development tree nests the workspace one level deeper
+    // (../../../data). Use whichever holds the filed edge list.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo = root.join("../../data");
+    if repo.join("edges.json").exists() {
+        repo
+    } else {
+        root.join("../../../data")
+    }
 }
 
 #[test]

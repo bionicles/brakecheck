@@ -103,6 +103,11 @@ pub fn load_mechanisms(path: &std::path::Path) -> Result<MechanismsFile> {
     Ok(serde_json::from_str(&text)?)
 }
 
+pub fn load_diseases(path: &std::path::Path) -> Result<DiseasesFile> {
+    let text = std::fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
 /// One GraphQL call; errors in the response are fatal, as in the Python.
 pub fn gql(query: &str, variables: Value) -> Result<Value> {
     let agent = crate::http_agent();

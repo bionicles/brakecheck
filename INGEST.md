@@ -51,12 +51,55 @@ The pulls used for the shipped store are filed in
 `data/opentargets_diseases.json` and
 `data/opentargets_drug_mechanisms.json`.
 
+## Source 2b: Open Targets bulk release (the full drug layer)
+
+The complete drug layer does not come from the API. It comes from
+the Open Targets Platform bulk release **26.12**, published as
+Parquet datasets on the EBI file service
+(`ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/`).
+The converter binaries in `crates/brakecheck/src/bin/` (the `ot_*`
+tools) read the datasets and emit the same JSON formats the loader
+already speaks, so the full layer and the demo layer load through
+one code path:
+
+- `drug_mechanism_of_action` + `drug_molecule` + `target` →
+  `data/opentargets_mechanisms_full.json`. Bulk mechanism rows are
+  keyed by mechanism, with the drugs and targets as lists; the
+  converter expands them per drug (8,526 rows become 7,464 drugs
+  with 19,290 target edges). Every Ensembl target id resolves to an
+  approved gene symbol through the `target` dataset; rows listing
+  no targets are dropped. Cross-check: all 7 demo drugs come out
+  identical to the GraphQL-filed demo file.
+- `clinical_indication` → `data/opentargets_diseases_full.json`.
+  Only rows at the APPROVAL stage become USED_FOR edges: 6,803
+  approved drug–disease pairs over 1,074 diseases.
+- `drug_warning` → `data/opentargets_drug_warnings.json`, a sidecar
+  keyed by drug: 1,260 drugs carry warnings, 933 of them at
+  black-box level.
+- `baseline_expression` → `data/opentargets_tissue_expression.json`,
+  a sidecar keyed by gene: expressed means a median bulk RNA-seq
+  value of at least 1 TPM in that tissue (the landed rows are the
+  GTEx ones); 6,171 of the 7,093 network genes are covered, across
+  51 tissues.
+- `drug_molecule` + `target` → `data/opentargets_aliases.json`, the
+  resolver's alias table: drug synonyms and trade names, gene
+  previous symbols, synonyms, and protein names.
+
+The Parquet cache itself (about 1 GB, most of it the expression
+dataset) is not shipped in this repo; the converted files above are
+what the loader and the tools read, and this section is the recipe
+that regenerates them.
+
 ## Loading
 
 `brakecheck-cli load` creates Gene nodes for every symbol in the edge
 list, one edge per filed interaction with its sources and paper as
 properties, then the Drug and Disease nodes with their TARGETS and
-USED_FOR edges. Writes are grouped with the Relate connection's
+USED_FOR edges. The `--mechanisms` and `--diseases` flags choose
+which filed drug layer to load: the demo files by default, or the
+full-layer files from the bulk route above (7,464 drugs, 1,074
+diseases, 19,290 TARGETS edges, 6,803 USED_FOR edges, and 635 bare
+Gene nodes for target genes outside the network). Writes are grouped with the Relate connection's
 begin/commit calls; the Cypher dialect has no BEGIN or COMMIT statements.
 
 ## Attribution

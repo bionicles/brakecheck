@@ -27,7 +27,9 @@ use std::fmt;
 
 use relate::{Connection, Value};
 
-use crate::store::{params, rows_as_maps, str_value, value_as_str, value_as_string_list};
+use crate::store::{
+    params, rows_as_maps, str_value, value_as_int, value_as_str, value_as_string_list,
+};
 use crate::Result;
 
 /// A claimed conduit may add at most this many hops over the shortest
@@ -199,6 +201,72 @@ pub fn drug_targets(conn: &mut Connection, drug_name: &str) -> Result<Vec<String
         .iter()
         .filter_map(|r| value_as_str(&r["s"]).map(str::to_string))
         .collect())
+}
+
+/// Every (drug, target gene) pair in the store, in store order.
+pub fn all_drug_targets(conn: &mut Connection) -> Result<Vec<(String, String)>> {
+    let res = conn.query(
+        "MATCH (d:Drug)-[:TARGETS]->(t:Gene) RETURN d.name AS drug, t.symbol AS s",
+    )?;
+    Ok(rows_as_maps(&res)
+        .iter()
+        .filter_map(|r| {
+            let drug = value_as_str(&r["drug"])?;
+            let symbol = value_as_str(&r["s"])?;
+            Some((drug.to_string(), symbol.to_string()))
+        })
+        .collect())
+}
+
+/// One TARGETS edge from the store, with the action and mechanism
+/// text `add_drugs` filed on the edge itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrugTargetAction {
+    pub drug: String,
+    pub target: String,
+    /// Open Targets action type, e.g. "INHIBITOR", "ANTAGONIST".
+    pub action: Option<String>,
+    /// Open Targets mechanism text, e.g. "... receptor inhibitor".
+    pub mechanism: Option<String>,
+}
+
+/// Every TARGETS edge in the store with its filed action and
+/// mechanism, in store order.
+pub fn all_drug_target_actions(conn: &mut Connection) -> Result<Vec<DrugTargetAction>> {
+    let res = conn.query(
+        "MATCH (d:Drug)-[r:TARGETS]->(t:Gene) \
+         RETURN d.name AS drug, t.symbol AS s, r.action AS action, r.mechanism AS mechanism",
+    )?;
+    Ok(rows_as_maps(&res)
+        .iter()
+        .filter_map(|r| {
+            let drug = value_as_str(&r["drug"])?;
+            let symbol = value_as_str(&r["s"])?;
+            Some(DrugTargetAction {
+                drug: drug.to_string(),
+                target: symbol.to_string(),
+                action: value_as_str(&r["action"]).map(str::to_string),
+                mechanism: value_as_str(&r["mechanism"]).map(str::to_string),
+            })
+        })
+        .collect())
+}
+
+/// (Drug count, Disease count) in the store, for provenance
+/// stamps on generated output.
+pub fn drug_layer_counts(conn: &mut Connection) -> Result<(i64, i64)> {
+    let count = |conn: &mut Connection, cypher: &str| -> Result<i64> {
+        let res = conn.query(cypher)?;
+        Ok(rows_as_maps(&res)
+            .first()
+            .and_then(|r| r.get("n"))
+            .and_then(value_as_int)
+            .unwrap_or(0))
+    };
+    Ok((
+        count(conn, "MATCH (d:Drug) RETURN count(d) AS n")?,
+        count(conn, "MATCH (d:Disease) RETURN count(d) AS n")?,
+    ))
 }
 
 /// Q3: verdict for the claim "drug works through <through> to reach

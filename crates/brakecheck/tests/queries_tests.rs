@@ -17,7 +17,16 @@ const DRUG: &str = "DUPILUMAB";
 const READOUT: &str = "STAT6";
 
 fn data_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data")
+    // Repo layout: data/ sits at the workspace root (../../data).
+    // The development tree nests the workspace one level deeper
+    // (../../../data). Use whichever holds the filed edge list.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo = root.join("../../data");
+    if repo.join("edges.json").exists() {
+        repo
+    } else {
+        root.join("../../../data")
+    }
 }
 
 #[test]
@@ -31,9 +40,11 @@ fn demo_pair_against_loaded_store() {
 
     let mechs = opentargets::load_mechanisms(&dir.join("opentargets_drug_mechanisms.json"))
         .expect("filed mechanisms");
+    let diseases = opentargets::load_diseases(&dir.join("opentargets_diseases.json"))
+        .expect("filed diseases");
     let db = store::open_store(&store_dir).expect("open store");
     let mut conn = db.connect().expect("connect");
-    let counts = store::add_drugs(&mut conn, &mechs).expect("add drugs");
+    let counts = store::add_drugs(&mut conn, &mechs, &diseases).expect("add drugs");
     assert_eq!(counts.drugs, 7);
     assert_eq!(counts.diseases, 2);
     assert_eq!(counts.targets, 9);

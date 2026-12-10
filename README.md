@@ -78,6 +78,48 @@ brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene) RETURN d.name
 The free-form `query` subcommand runs one Cypher query against the
 shipped store and prints its rows.
 
+## Finding names, and walking backwards
+
+Two more subcommands round out the set:
+
+- **`find`** looks a drug, gene, or disease name up in the store. It
+  is a thin window over one shared resolver in the library: exact
+  match first, then known aliases (trade names for drugs, previous
+  symbols for genes, from Open Targets), then prefix, substring, and
+  near-spelling, in that order. Every other command resolves its
+  inputs through the same function: a name that misses does not fail
+  flat. One clean answer and the command proceeds, saying what it
+  resolved your word to; several plausible answers and it lists them
+  and stops; none and it shows the closest it has.
+  `brakecheck-cli find Dupixent` resolves to DUPILUMAB via its trade
+  name, and a one-letter typo like `DUPILUMABB` resolves too.
+
+- **`influence`** runs the inverse problem: instead of walking
+  forward from a drug, it walks backwards from a readout and finds
+  every gene that can reach it, with the sign it arrives with, then
+  crosses that set with the drug layer. Each run writes a
+  timestamped folder (`influence-<READOUT>-<timestamp>/`) holding
+  the complete report (`report.md`, the gene layer in distance
+  order), the drug layer (`drugs.md`, with the Direct section,
+  drugs that target the readout itself, first, and the conflicts
+  group, drugs that argue both ways, named as conflicts rather than
+  candidates), both layers as tables (`paths.tsv`,
+  `paths_genes.tsv`), two self-contained subgraph pictures
+  (`subgraph_paths.html`, `subgraph_drugs.html`, plus a Graphviz
+  `.dot`), a plain-language `summary.txt`, a `manifest.json`
+  recording the tool and data versions and a hash of every input
+  and artifact, and a `reproduce.sh` that replays the run with
+  version pins and stops before the analysis if the source data
+  has moved. A `--tissue` flag restricts a run to genes expressed
+  in one tissue, and `--no-drugs` writes the gene layer only.
+
+`check` and `influence` are variadic: `--drug` and `--readout` may
+repeat, and every drug × readout pair (or every readout) runs. The
+single-value demo above is unchanged. Every command ends its run
+with the same one line, printed by a single shared wrapper:
+"These are predictions from the published graph, not clinical
+claims."
+
 ## What the demo shows (measured, not illustrative)
 
 Drug **DUPILUMAB**, target **IL4R**, readout **STAT6**:
@@ -154,6 +196,44 @@ the shipped store is the output of that command on the shipped edge
 list. The acceptance path above uses the filed data files, so it does
 not need the network.
 
+## The full drug layer
+
+The demo files above carry 7 drugs for two diseases, enough for the
+scripted demo. The repo also files the complete Open Targets drug
+layer, converted from the Platform's bulk release (see `INGEST.md`):
+every drug with a known mechanism, its targets, and its approved
+diseases. Load it instead of the demo layer with:
+
+```bash
+brakecheck-cli load --mechanisms data/opentargets_mechanisms_full.json --diseases data/opentargets_diseases_full.json
+```
+
+That store holds **7,464 drugs, 1,074 diseases, 19,290 TARGETS
+edges, and 6,803 USED_FOR edges**. 635 of the target genes sit
+outside the OmniPath network; they load as bare Gene nodes with no
+wiring, so questions about them answer "no path" honestly rather
+than failing. Sidecar files travel with the layer: drug warnings
+(`data/opentargets_drug_warnings.json`), tissue expression
+(`data/opentargets_tissue_expression.json`), and the alias table
+the resolver uses (`data/opentargets_aliases.json`). The demo files
+remain the default, so the quickstart above is untouched.
+
+## What the backward walk shows
+
+Run `influence` against the full layer and the shape of the data
+changes the answers. On STAT6, **5,079 drugs** touch the readout or
+a gene that reaches it, and **about 9 in 10 argue both ways**: they
+reach STAT6 with both net signs depending on the route, so they are
+reported as conflicts, not candidates. Sign and existence alone
+saturate on a graph this connected; that is a measured property of
+the data, printed on the face of every report. Drugs that target
+the readout itself are reported first, and they behave the way a
+pharmacologist expects: atorvastatin sits in HMGCR's Direct list,
+adalimumab in TNF's. And the walk is honest about thin data: only
+one gene reaches PCSK9 within six hops and no drug touches that
+set, because PCSK9 has almost no signed upstream wiring in the
+source data.
+
 ## Tests
 
 ```bash
@@ -163,8 +243,10 @@ cargo test --release
 The test suite ports the prototype's checks: the three questions and
 the ladder rungs asserted against the filed values above, the filed
 edge counts (70,389 edges), and an ingest check on the filtering
-rules. A changed graph fails loudly instead of quietly changing the
-story.
+rules. It also pins the resolver's ranking tiers (exact, alias,
+prefix, substring, near-spelling) and the influence folder's
+artifacts and manifest hashes. A changed graph fails loudly instead
+of quietly changing the story.
 
 ## Project layout
 
@@ -174,10 +256,18 @@ A Cargo workspace with two crates:
   (download, filter, dedup), `opentargets` (the drug and disease
   layer), `store` (build and open the Relate store, add the drug
   layer), `queries` (the path, the pushback, the claim check),
-  `ladder` (sign prediction and the delete-an-edge test).
+  `ladder` (sign prediction and the delete-an-edge test), `resolve`
+  (the shared name resolver behind `find` and every command's
+  inputs), `report` (the influence folder: report, tables,
+  pictures, summary, reproduce script), `manifest` (the run
+  manifest and its hashes), `tissue` (the tissue-expression
+  sidecar). The `ot_*` binaries in the same crate convert the Open
+  Targets bulk release into the full-layer files.
 - `crates/brakecheck-cli`: the `brakecheck-cli` binary (clap), with
-  subcommands `fetch`, `load`, `check`, and `query` over the library.
-- `data/`: the filed edge list and the Open Targets pulls.
+  subcommands `fetch`, `load`, `check`, `query`, `find`, and
+  `influence` over the library.
+- `data/`: the filed edge list, the Open Targets demo pulls, the
+  full drug layer, and its warnings, tissue, and alias sidecars.
 - `store/`: the shipped persistent Relate store (open it cold).
 - `INGEST.md`: the ingest recipe, so the load is reproducible.
 

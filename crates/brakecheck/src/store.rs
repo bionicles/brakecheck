@@ -115,6 +115,9 @@ pub struct LoadCounts {
     pub diseases: i64,
     pub targets: i64,
     pub used_for: i64,
+    /// Gene nodes `add_drugs` created bare for target symbols that
+    /// are not in the edge network (0 for a plain edge load).
+    pub bare_genes: i64,
 }
 
 fn count(conn: &mut Connection, cypher: &str) -> Result<i64> {
@@ -204,30 +207,54 @@ pub fn load_store(store_path: &Path, edge_file: &EdgeFile) -> Result<LoadCounts>
     Ok(counts)
 }
 
-/// Drug ChEMBL id -> diseases (MONDO id) where it is an APPROVAL-stage
-/// candidate, from data/opentargets_diseases.json (as filed in
-/// add_drugs.py).
-pub const DRUGS: [(&str, &[&str]); 7] = [
-    ("CHEMBL2108675", &["MONDO_0004980"]), // DUPILUMAB -> atopic eczema
-    ("CHEMBL939", &["MONDO_0005233"]),     // GEFITINIB -> NSCLC
-    ("CHEMBL553", &["MONDO_0005233"]),     // ERLOTINIB -> NSCLC
-    ("CHEMBL3353410", &["MONDO_0005233"]), // OSIMERTINIB -> NSCLC
-    ("CHEMBL1173655", &["MONDO_0005233"]), // AFATINIB -> NSCLC
-    ("CHEMBL4558324", &["MONDO_0005233"]), // LAZERTINIB -> NSCLC
-    ("CHEMBL4650319", &["MONDO_0005233"]), // MOBOCERTINIB -> NSCLC
-];
+/// Add the drug layer to a loaded store (port of add_drugs.py,
+/// generalised from its filed tables to the files themselves):
+/// every drug in the mechanisms file becomes a Drug node with its
+/// TARGETS edges (mechanism + action type preserved); Disease nodes
+/// and USED_FOR edges derive from the diseases file's APPROVAL-stage
+/// rows, restricted to drugs present in the mechanisms file, so an
+/// early-phase row never becomes a usage claim in the graph. A
+/// TARGETS edge to a symbol outside the edge network creates a bare
+/// Gene node for it (the count is reported in the returned counts).
+pub fn add_drugs(
+    conn: &mut Connection,
+    mechs: &MechanismsFile,
+    diseases: &crate::opentargets::DiseasesFile,
+) -> Result<LoadCounts> {
+    // APPROVAL (drug, disease) pairs from the diseases file, kept
+    // only where the drug has a mechanisms entry; a disease becomes
+    // a node only if at least one kept pair names it.
+    let mut used_for: std::collections::BTreeSet<(String, String)> =
+        std::collections::BTreeSet::new();
+    let mut disease_names: BTreeMap<String, String> = BTreeMap::new();
+    for (mondo, entry) in diseases {
+        let name = entry
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(mondo)
+            .to_string();
+        let rows = entry
+            .get("rows")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for row in &rows {
+            let approved = row.get("maxClinicalStage").and_then(|v| v.as_str()) == Some("APPROVAL");
+            let drug_id = row
+                .get("drug")
+                .and_then(|d| d.get("id"))
+                .and_then(|v| v.as_str());
+            if approved {
+                if let Some(drug_id) = drug_id {
+                    if mechs.contains_key(drug_id) {
+                        used_for.insert((drug_id.to_string(), mondo.clone()));
+                        disease_names.insert(mondo.clone(), name.clone());
+                    }
+                }
+            }
+        }
+    }
 
-/// MONDO id -> display name for the two candidate demo diseases.
-pub const DISEASE_NAMES: [(&str, &str); 2] = [
-    ("MONDO_0004980", "atopic eczema"),
-    ("MONDO_0005233", "non-small cell lung carcinoma"),
-];
-
-/// Add the drug layer to a loaded store (port of add_drugs.py):
-/// Drug + Disease nodes, TARGETS edges from the filed mechanisms,
-/// USED_FOR edges only for the disease each drug is approved in, so
-/// an early-phase row never becomes a usage claim in the graph.
-pub fn add_drugs(conn: &mut Connection, mechs: &MechanismsFile) -> Result<LoadCounts> {
     let res = conn.query("MATCH (g:Gene) RETURN g.symbol AS s")?;
     let mut existing: HashSet<String> = rows_as_maps(&res)
         .iter()
@@ -236,16 +263,14 @@ pub fn add_drugs(conn: &mut Connection, mechs: &MechanismsFile) -> Result<LoadCo
         .collect();
 
     conn.begin()?;
-    for (mondo, name) in DISEASE_NAMES {
+    for (mondo, name) in &disease_names {
         conn.query_with_params(
             "CREATE (d:Disease {name: $n, id: $i})",
             params(vec![("n", str_value(name)), ("i", str_value(mondo))]),
         )?;
     }
-    for (chembl_id, disease_ids) in DRUGS {
-        let drug = mechs
-            .get(chembl_id)
-            .ok_or_else(|| format!("mechanisms file has no entry for {chembl_id}"))?;
+    let mut bare_genes: i64 = 0;
+    for (chembl_id, drug) in mechs {
         conn.query_with_params(
             "CREATE (d:Drug {name: $n, id: $i})",
             params(vec![("n", str_value(&drug.name)), ("i", str_value(chembl_id))]),
@@ -259,6 +284,7 @@ pub fn add_drugs(conn: &mut Connection, mechs: &MechanismsFile) -> Result<LoadCo
                         params(vec![("s", str_value(sym))]),
                     )?;
                     existing.insert(sym.clone());
+                    bare_genes += 1;
                 }
                 conn.query_with_params(
                     "MATCH (d:Drug {id: $di}), (g:Gene {symbol: $s}) \
@@ -272,13 +298,13 @@ pub fn add_drugs(conn: &mut Connection, mechs: &MechanismsFile) -> Result<LoadCo
                 )?;
             }
         }
-        for mondo in disease_ids {
-            conn.query_with_params(
-                "MATCH (d:Drug {id: $di}), (x:Disease {id: $xi}) \
-                 CREATE (d)-[:USED_FOR]->(x)",
-                params(vec![("di", str_value(chembl_id)), ("xi", str_value(mondo))]),
-            )?;
-        }
+    }
+    for (chembl_id, mondo) in &used_for {
+        conn.query_with_params(
+            "MATCH (d:Drug {id: $di}), (x:Disease {id: $xi}) \
+             CREATE (d)-[:USED_FOR]->(x)",
+            params(vec![("di", str_value(chembl_id)), ("xi", str_value(mondo))]),
+        )?;
     }
     conn.commit()?;
 
@@ -289,5 +315,6 @@ pub fn add_drugs(conn: &mut Connection, mechs: &MechanismsFile) -> Result<LoadCo
         diseases: count(conn, "MATCH (d:Disease) RETURN count(d) AS n")?,
         targets: count(conn, "MATCH ()-[r:TARGETS]->() RETURN count(r) AS n")?,
         used_for: count(conn, "MATCH ()-[r:USED_FOR]->() RETURN count(r) AS n")?,
+        bare_genes,
     })
 }
