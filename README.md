@@ -37,13 +37,33 @@ because it needs the wiring, not a summary of it.
 
 This implementation is Rust end to end. Relate ships as a Rust library
 (the `relate` crate), and BrakeCheck embeds it in-process: the engine
-runs inside the CLI binary, with no server and no second runtime. The
-store is a **persistent directory store, shipped in this repo**
-(`store/`, 1.9 MB), so a judge can open and inspect it cold, with no
-setup beyond the build. The claim write-back uses the crate's explicit
-transaction calls (`conn.begin()` and `conn.commit()`); Cypher
-`BEGIN`/`COMMIT` is a parse error on this version, so the code never
-uses it.
+runs inside the CLI binary, with no server and no second runtime.
+
+- **Mode: directory.** The store is a **persistent directory store,
+  shipped in this repo** (`store/`, 1.9 MB).
+- **Why this mode:** the claim check writes its verdict back into the
+  graph as a `Claim` node, so the graph has to persist between runs,
+  which rules out the in-memory mode; and a directory store lets a
+  judge open and inspect the graph cold, with no setup beyond the
+  build, which a single file would make less transparent. The claim
+  write-back uses the crate's explicit transaction calls
+  (`conn.begin()` and `conn.commit()`); Cypher `BEGIN`/`COMMIT` is a
+  parse error on this version, so the code never uses it.
+- **What the graph models:** see [The graph](#the-graph) below.
+
+## Where the data lives
+
+- `store/`: the persistent Relate store this repo ships, demo layer
+  loaded (7 drugs, 2 diseases). Open it cold, or rebuild it with
+  `brakecheck-cli load`.
+- `data/edges.json`: the signed gene network (70,389 edges over 7,093
+  genes), rebuilt from the filed OmniPath pull by `fetch`.
+- `data/opentargets_drug_mechanisms.json` and
+  `data/opentargets_diseases.json`: the filed demo drug layer.
+- `data/opentargets_mechanisms_full.json` and
+  `data/opentargets_diseases_full.json`: the full Open Targets layer
+  (see [The full drug layer](#the-full-drug-layer)), with the warnings,
+  tissue-expression, and alias sidecars beside them in `data/`.
 
 ## Quickstart: under five minutes, no API key
 
