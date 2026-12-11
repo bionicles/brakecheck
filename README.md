@@ -21,9 +21,13 @@ before citing this route in a paper about skin.
 
 ## How it uses Relate
 
-BrakeCheck runs Relate by Neo4j inside a Rust app in **directory mode**.
-You can close the app and come back to the same graph, saved claims and papers.
-You need no server, account or API key.
+BrakeCheck runs Relate by Neo4j inside the Rust app in **directory mode**.
+The saved graph lives in [`./store/`](./store/) at the repo root.
+
+We chose directory mode so researchers can reopen the graph and pick up
+where they left off, with saved claims and paper links intact. The whole
+graph fits in one folder that anyone can copy and query offline without
+running a server.
 
 The graph links drugs to their targets. It tracks how genes turn signals up or
 down, where genes are active, and which papers link them. It also connects
