@@ -1,7 +1,7 @@
 # BrakeCheck demo video: narration script & visual storyboard
 
-Programmatic 1920x1080 demo (~2m50s, cleanly under 3 minutes; 10 beats, 27 sentences + 1 silent
-four-layer Cypher insert) for the Relate by Neo4j Hackathon ("Context, connected").
+Programmatic 1920x1080 demo (~2m45s, cleanly under 3 minutes; 10 beats, 27 narrated
+frames with zero silent dead-air cards) for the Relate by Neo4j Hackathon ("Context, connected").
 Repo: `github.com/bionicles/brakecheck`
 
 Every terminal line and number shown on screen is captured verbatim from the
@@ -36,7 +36,7 @@ the shipped `store/` stays untouched). No invented numbers, no em dashes.
 4. **The Path & Pushback (`b4`)**: Custom PIL signaling diagram (`IL4R -> JAK2 -> STAT6` + inbound red `INHIBITS` brakes + feedback arcs) paired with verbatim Q1 & Q2 output.
 5. **Three Honest Claim Verdicts (`b5`)**: Verbatim Q3 check on `JAK1` (`supported`, 3 vs 2 hops), `GATA3` (`detour`, 7 vs 2 hops), and `ABAT` (`no_conduit_path`, zero papers).
 6. **Two-Process Graph Memory (`b6`)**: Fresh process `claims --drug Dupixent` + Cypher `MATCH (c:Claim)-[:THROUGH]->(g:Gene), (c)-[:SUPPORTED_BY]->(p:Paper)` + Relate schema diagram.
-7. **Four-Layer Pure Cypher (`b7`)**: Silent Cypher card followed by live 8-row result crossing Drug, Signaling, GTEx Skin tissue, and FDA Safety Warning layers in one query.
+7. **Four-Layer Pure Cypher (`b7`)**: Full-screen 4-layer Cypher query card narrated on `s15`, followed by the live 8-row result table on `s16` crossing Drug, Signaling, GTEx Skin tissue, and FDA Safety Warning layers in one query.
 8. **Honest Limits, Safety & Exactness (`b8`)**: 3-column live proof (edge-deletion backup + 4-hop ambiguity; qualified Cerivastatin/Codeine/Ozempic warnings with 5 citations; `OMIGAPIL` uncalled + `CYSTEINE` refused).
 9. **Ranked Discovery & MCP (`b9`)**: Ranked `STAT6` `influence` (`RUXOLITINIB`, `DUPILUMAB`) beside the 6-tool stdio MCP server.
 10. **Close (`b10`)**: 54 tests (incl. 192-readout exact simple-path oracle), quickstart, and the shared closing disclaimer.

@@ -12,8 +12,9 @@ text inputs so every panel can be audited and reproduced.
   the shipped `../store` (and a temporary copy for write-back beats) to capture
   all verbatim CLI and MCP text/JSON files into `scratch/`.
 - `scratch/build_frames.py`: renders one 1920x1080 PNG frame per narration
-  sentence plus a silent 4-layer Cypher insert (`frames/img_query.png`), with
-  PIL signaling diagrams, Relate schema graphs, and automatic caption-overflow
+  sentence (27 narrated frames, including a dedicated full-screen 4-layer
+  Cypher card on `s15` followed by the live result table on `s16`), with PIL
+  signaling diagrams, Relate schema graphs, and automatic caption-overflow
   checks.
 - `scratch/synthesize_audio.py`: synthesizes `audio/s00.mp3..s26.mp3` via
   Cartesia Sonic-3 (`CARTESIA_API_KEY`) using per-sentence emotion/speed cues

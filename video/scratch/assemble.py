@@ -51,12 +51,6 @@ def main():
         sentences = json.load(fh)
     n_sent = len(sentences)
 
-    # Locate the first b7 sentence so we insert the silent 4-layer Cypher card right before it.
-    query_insert_idx = next(
-        (i for i, (beat, _) in enumerate(sentences) if beat == "b7"),
-        None,
-    )
-
     if args.silent:
         seg_durs = []
         for i, (_, text) in enumerate(sentences):
@@ -93,13 +87,13 @@ def main():
             run(
                 [
                     "ffmpeg", "-y", "-v", "error", "-i", f, "-af",
-                    "silenceremove=start_periods=1:start_threshold=-40dB,"
-                    "areverse,silenceremove=start_periods=1:start_threshold=-40dB,areverse",
+                    "silenceremove=start_periods=1:start_threshold=-38dB,"
+                    "areverse,silenceremove=start_periods=1:start_threshold=-38dB,areverse",
                     "-c:a", "libmp3lame", "-b:a", "160k", t,
                 ]
             )
             d = dur(t)
-            gap = 0.60 if i == n_sent - 1 else 0.18
+            gap = 0.35 if i == n_sent - 1 else 0.12
             seg_durs.append(d + gap)
             print(f"{n}: speech {d:.2f}s -> segment {d + gap:.2f}s")
 
@@ -122,22 +116,6 @@ def main():
             )
 
     order = [f"seg{i:02d}.mp4" for i in range(n_sent)]
-    query_seconds = 2.5
-    if query_insert_idx is not None and os.path.exists("frames/img_query.png"):
-        run(
-            [
-                "ffmpeg", "-y", "-v", "error",
-                "-loop", "1", "-t", f"{query_seconds:.3f}", "-i", "frames/img_query.png",
-                "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
-                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", "30",
-                "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "160k", "-t", f"{query_seconds:.3f}",
-                "segments/seg_query.mp4",
-            ]
-        )
-        order.insert(query_insert_idx, "seg_query.mp4")
-        total += query_seconds
-        print(f"inserted seg_query.mp4 ({query_seconds:.1f}s) before seg{query_insert_idx:02d}")
-
     print(f"TOTAL video duration: {total:.2f}s")
 
     with open("segments/list.txt", "w", encoding="utf-8") as fh:

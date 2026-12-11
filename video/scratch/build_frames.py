@@ -727,10 +727,23 @@ BEAT_META = {
 }
 
 
-def build_query_insert():
-    img, d = base(7, "FOUR-LAYER CYPHER", "One query across four Relate layers")
-    card(d, 80, 230, 1840, 810, fill=SUBPANEL, outline=TEAL)
-    d.text((120, 270), "THE CYPHER QUERY (executed directly against store/)", font=font(F_BOLD, 28), fill=TEAL)
+def draw_beat_b7_query(d):
+    # Full-screen readable Cypher query card while s15 narrates the 4-layer graph story
+    layers = [
+        ("1. Drug (Open Targets)", BLUE, (24, 46, 82)),
+        ("2. Signaling (OmniPath)", GREEN, (20, 56, 36)),
+        ("3. GTEx Tissue (51)", TEAL, (20, 56, 54)),
+        ("4. FDA Warnings (911)", RED, (68, 24, 30)),
+    ]
+    x = 80
+    for idx_l, (txt, fg, bg_t) in enumerate(layers):
+        x_end = badge(d, x, 198, txt, fg, bg_t)
+        if idx_l < len(layers) - 1:
+            draw_arrow(d, x_end + 10, 218, x_end + 52, 218, MUTED, width=3)
+        x = x_end + 64
+
+    card(d, 80, 270, 1840, 830, fill=SUBPANEL, outline=TEAL)
+    d.text((120, 310), "THE CYPHER QUERY (executed directly against store/)", font=font(F_BOLD, 28), fill=TEAL)
     mono_block(
         d,
         [
@@ -741,35 +754,34 @@ def build_query_insert():
             ("ORDER BY drug LIMIT 8", GREEN),
         ],
         120,
-        350,
+        390,
         1800,
         size=28,
         gap=58,
     )
     d.text(
-        (120, 710),
+        (120, 738),
         "Crosses Open Targets drugs, OmniPath edges, GTEx skin expression, and FDA warnings in one pass.",
         font=font(F_SANS, 26),
         fill=MUTED,
     )
-    caption(
-        d,
-        "Because drugs, signaling, tissue expression, and safety warnings all share one Relate graph, one Cypher query crosses all four layers.",
-    )
-    img.save("frames/img_query.png")
 
 
 def main():
     os.makedirs("frames", exist_ok=True)
     sentences = json.loads(read_scratch("sentences.json"))
+    first_b7 = next((i for i, (b, _) in enumerate(sentences) if b == "b7"), None)
     for idx, (beat, text) in enumerate(sentences):
         bnum, tag, heading, drawer = BEAT_META[beat]
-        img, d = base(bnum, tag, heading)
-        drawer(d)
+        if idx == first_b7:
+            img, d = base(bnum, tag, "One query across four Relate layers")
+            draw_beat_b7_query(d)
+        else:
+            img, d = base(bnum, tag, heading)
+            drawer(d)
         caption(d, text)
         img.save(f"frames/img_s{idx:02d}.png")
-    build_query_insert()
-    print(f"built {len(sentences)} frames + 1 query insert card in video/frames/")
+    print(f"built {len(sentences)} narrated frames in video/frames/")
 
 
 if __name__ == "__main__":
