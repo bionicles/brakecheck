@@ -12,16 +12,7 @@ use brakecheck::report::{self, DrugSource, Provenance, TissueStamp};
 use brakecheck::tissue::TissueMap;
 
 fn data_dir() -> PathBuf {
-    // Repo layout: data/ sits at the workspace root (../../data).
-    // The development tree nests the workspace one level deeper
-    // (../../../data). Use whichever holds the filed edge list.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo = root.join("../../data");
-    if repo.join("edges.json").exists() {
-        repo
-    } else {
-        root.join("../../../data")
-    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
 fn witness_genes(w: &ladder::Witness) -> Vec<String> {
@@ -104,14 +95,20 @@ fn toy_preimage_distances_and_witnesses() {
 
     // Witnesses are forward paths, gene -> ... -> R.
     assert_eq!(witness_genes(&pre.genes["C"].witnesses[&1]), vec!["A", "R"]);
-    assert_eq!(witness_genes(&pre.genes["E"].witnesses[&-1]), vec!["B", "R"]);
+    assert_eq!(
+        witness_genes(&pre.genes["E"].witnesses[&-1]),
+        vec!["B", "R"]
+    );
     assert_eq!(
         witness_genes(&pre.genes["G"].witnesses[&-1]),
         vec!["C", "A", "R"]
     );
     // F reaches both ways at the same distance, one witness per sign.
     assert_eq!(witness_genes(&pre.genes["F"].witnesses[&1]), vec!["A", "R"]);
-    assert_eq!(witness_genes(&pre.genes["F"].witnesses[&-1]), vec!["B", "R"]);
+    assert_eq!(
+        witness_genes(&pre.genes["F"].witnesses[&-1]),
+        vec!["B", "R"]
+    );
     // K's signs arrive at different distances; each witness is the
     // shortest for its own sign.
     assert_eq!(witness_genes(&pre.genes["K"].witnesses[&-1]), vec!["R"]);
@@ -165,7 +162,8 @@ fn real_graph_stat6_preimage_measured() {
             _ => both += 1,
         }
     }
-    assert_eq!((act, inh, both), (27, 41, 3801));
+    // Measured from data/edges.json with simple-path sign_bfs.
+    assert_eq!((act, inh, both), (28, 41, 3800));
 
     // The demo pair: IL4R reaches STAT6 both ways, shortest 2 hops,
     // and its + witness is the Q1 path itself.
@@ -208,8 +206,10 @@ fn toy_actions() -> Vec<DrugTargetAction> {
 }
 
 fn test_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
-        .join(format!("brakecheck-influence-test-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "brakecheck-influence-test-{tag}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -224,21 +224,17 @@ fn toy_artifacts_written_in_distance_order() {
     assert_eq!(paths.len(), 3);
     assert_eq!(paths[0].drug, "DRUGA");
     assert_eq!(paths[0].net_effect(), Some(-1));
-    let drugb_nets: Vec<Option<i8>> =
-        paths.iter().filter(|p| p.drug == "DRUGB").map(|p| p.net_effect()).collect();
+    let drugb_nets: Vec<Option<i8>> = paths
+        .iter()
+        .filter(|p| p.drug == "DRUGB")
+        .map(|p| p.net_effect())
+        .collect();
     assert_eq!(drugb_nets, vec![Some(-1), Some(1)]);
 
     let dir = test_dir("split");
     let prov = toy_provenance(Some((3, 0)));
-    let written = report::write_artifacts(
-        &dir,
-        &pre,
-        Some(&paths),
-        ladder::MAX_HOPS,
-        &prov,
-        None,
-    )
-    .expect("write artifacts");
+    let written = report::write_artifacts(&dir, &pre, Some(&paths), ladder::MAX_HOPS, &prov, None)
+        .expect("write artifacts");
     for f in [
         "report.md",
         "paths_genes.tsv",
@@ -251,14 +247,23 @@ fn toy_artifacts_written_in_distance_order() {
         "reproduce.sh",
     ] {
         assert!(dir.join(f).is_file(), "{f} missing");
-        assert!(written.contains(&f.to_string()), "{f} not in returned names");
+        assert!(
+            written.contains(&f.to_string()),
+            "{f} not in returned names"
+        );
     }
 
     // reproduce.sh: the canonical commands for the public layout,
     // with this run's readout and flags.
     let sh = std::fs::read_to_string(dir.join("reproduce.sh")).unwrap();
-    assert!(sh.contains("cargo install --path crates/brakecheck-cli"), "script: {sh}");
-    assert!(sh.contains("--readout R"), "script carries the readout: {sh}");
+    assert!(
+        sh.contains("cargo install --locked --path crates/brakecheck-cli"),
+        "script: {sh}"
+    );
+    assert!(
+        sh.contains("--readout R"),
+        "script carries the readout: {sh}"
+    );
     assert!(
         sh.contains(&format!("--max-hops {}", ladder::MAX_HOPS)),
         "script carries the hop cap: {sh}"
@@ -266,39 +271,65 @@ fn toy_artifacts_written_in_distance_order() {
 
     // report.md is the gene layer only, with the provenance stamp.
     let md = std::fs::read_to_string(dir.join("report.md")).unwrap();
-    let pos = |needle: &str| md.find(needle).unwrap_or_else(|| panic!("{needle} not in report"));
+    let pos = |needle: &str| {
+        md.find(needle)
+            .unwrap_or_else(|| panic!("{needle} not in report"))
+    };
     assert!(pos("## Distance 1") < pos("## Distance 2"));
     assert!(pos("## Distance 2") < pos("## Distance 3"));
-    assert!(md.contains("- edge file: 11 edges over 11 genes"), "stamp counts: {md}");
+    assert!(
+        md.contains("- signed network: 11 edges over 11 genes"),
+        "stamp counts: {md}"
+    );
     assert!(md.contains("- store drug layer: 3 drugs, 0 diseases"));
-    assert!(md.contains("no tissue sidecar"), "absent sidecar is stamped: {md}");
+    assert!(
+        md.contains("no tissue data"),
+        "absent tissue is stamped: {md}"
+    );
     assert!(!md.contains("DRUGA"), "report.md carries no drug layer");
-    assert!(md.contains("The drug layer is in drugs.md."));
-    assert!(md.trim_end().ends_with(brakecheck::DISCLAIMER), "report footer");
+    assert!(md.contains("The drug layer is in drugs.md and paths.tsv."));
+    assert!(
+        md.trim_end().ends_with(brakecheck::DISCLAIMER),
+        "report footer"
+    );
 
     // drugs.md: conflicts view at the top, then groups, then the
     // per-distance detail.
     let drugs = std::fs::read_to_string(dir.join("drugs.md")).unwrap();
-    let dpos =
-        |needle: &str| drugs.find(needle).unwrap_or_else(|| panic!("{needle} not in drugs.md"));
+    let dpos = |needle: &str| {
+        drugs
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle} not in drugs.md"))
+    };
     assert!(dpos("## Conflicts: drugs that argue both ways") < dpos("## Drugs that push R down"));
     assert!(dpos("## Drugs that push R down") < dpos("## Drugs whose target is at distance 1"));
-    assert!(dpos("## Drugs whose target is at distance 1") < dpos("## Drugs whose target is at distance 2"));
+    assert!(
+        dpos("## Drugs whose target is at distance 1")
+            < dpos("## Drugs whose target is at distance 2")
+    );
     // DRUGB argues both ways; DRUGA is a clean push down.
-    let conflicts = &drugs[dpos("## Conflicts: drugs that argue both ways")..dpos("## Drugs that push R down")];
-    assert!(conflicts.contains("DRUGB -> F -> A -> R (nets +1)"), "conflicts: {conflicts}");
+    let conflicts =
+        &drugs[dpos("## Conflicts: drugs that argue both ways")..dpos("## Drugs that push R down")];
+    assert!(
+        conflicts.contains("DRUGB -> F -> A -> R (nets +1)"),
+        "conflicts: {conflicts}"
+    );
     assert!(conflicts.contains("DRUGB -> F -> B -> R (nets -1)"));
     // A is a shared gene: DRUGA pushes down through it, DRUGB up.
     assert!(drugs.contains("- A: DRUGA pushes R down through A; DRUGB pushes R up through A."));
     assert!(drugs.contains("DRUGA -> A (action on target: INHIBITOR"));
     assert!(drugs.contains("pushes the readout down"));
-    assert!(drugs.trim_end().ends_with(brakecheck::DISCLAIMER), "drugs footer");
+    assert!(
+        drugs.trim_end().ends_with(brakecheck::DISCLAIMER),
+        "drugs footer"
+    );
 
     let tsv = std::fs::read_to_string(dir.join("paths.tsv")).unwrap();
     let rows: Vec<&str> = tsv.lines().collect();
     assert_eq!(rows.len(), 1 + 3, "header plus one row per drug path");
     assert!(
-        rows.iter().any(|r| r.starts_with("DRUGA\tA\t") && r.contains("\t-1\tA>R\t+1")),
+        rows.iter()
+            .any(|r| r.starts_with("DRUGA\tA\t") && r.contains("\t-1\tA>R\t+1")),
         "DRUGA row wrong: {rows:?}"
     );
 
@@ -317,8 +348,14 @@ fn toy_artifacts_written_in_distance_order() {
     assert!(!html.contains("<script") && !html.contains("<link") && !html.contains("src="));
 
     let paths_html = std::fs::read_to_string(dir.join("subgraph_paths.html")).unwrap();
-    assert!(paths_html.contains("(9 nodes)"), "gene picture states its node count");
-    assert!(paths_html.contains(">G<") && paths_html.contains(">K<"), "all genes drawn");
+    assert!(
+        paths_html.contains("(9 nodes)"),
+        "gene picture states its node count"
+    );
+    assert!(
+        paths_html.contains(">G<") && paths_html.contains(">K<"),
+        "all genes drawn"
+    );
 
     let dot = std::fs::read_to_string(dir.join("subgraph_drugs.dot")).unwrap();
     assert!(dot.contains("digraph"));
@@ -327,10 +364,16 @@ fn toy_artifacts_written_in_distance_order() {
 
     // summary.txt: plain sentences, scoped in the sentence.
     let summary = std::fs::read_to_string(dir.join("summary.txt")).unwrap();
-    assert!(summary.contains("In the published wiring, DRUGA blocks A."), "summary: {summary}");
+    assert!(
+        summary.contains("In the published wiring, DRUGA blocks A."),
+        "summary: {summary}"
+    );
     assert!(summary.contains("So along this route, DRUGA points R down."));
     assert!(summary.contains("DRUGB points R up") && summary.contains("DRUGB points R down"));
-    assert!(summary.trim_end().ends_with(brakecheck::DISCLAIMER), "summary footer");
+    assert!(
+        summary.trim_end().ends_with(brakecheck::DISCLAIMER),
+        "summary footer"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -369,15 +412,29 @@ fn toy_direct_drug_on_the_readout() {
     assert_eq!(d.path_sign, 1, "the direct hop carries the identity sign");
     assert!(d.witness.is_empty(), "no intermediate genes");
     assert_eq!(d.net_effect(), Some(-1), "an inhibitor on R pushes R down");
-    assert_eq!(d.genes(), vec!["R".to_string()], "the path is the readout alone");
+    assert_eq!(
+        d.genes(),
+        vec!["R".to_string()],
+        "the path is the readout alone"
+    );
 
     let druge: Vec<&report::DrugPath> = paths.iter().filter(|p| p.drug == "DRUGE").collect();
     assert_eq!(druge.len(), 2, "DRUGE is direct and walked: {paths:?}");
-    let direct = druge.iter().find(|p| p.target_distance == 0).expect("direct path");
+    let direct = druge
+        .iter()
+        .find(|p| p.target_distance == 0)
+        .expect("direct path");
     assert_eq!(direct.net_effect(), Some(-1));
-    let walked = druge.iter().find(|p| p.target_distance == 1).expect("walked path");
+    let walked = druge
+        .iter()
+        .find(|p| p.target_distance == 1)
+        .expect("walked path");
     assert_eq!(walked.target, "B");
-    assert_eq!(walked.net_effect(), Some(1), "inhibiting an inhibitor nets up");
+    assert_eq!(
+        walked.net_effect(),
+        Some(1),
+        "inhibiting an inhibitor nets up"
+    );
 
     let dir = test_dir("direct");
     let prov = toy_provenance(Some((5, 0)));
@@ -387,21 +444,33 @@ fn toy_direct_drug_on_the_readout() {
     // drugs.md: the Direct section leads, before the conflicts
     // view; the counts name the direct drugs distinctly.
     let drugs = std::fs::read_to_string(dir.join("drugs.md")).unwrap();
-    let dpos =
-        |needle: &str| drugs.find(needle).unwrap_or_else(|| panic!("{needle} not in drugs.md"));
-    assert!(dpos("## Direct: drugs that target R itself") < dpos("## Conflicts"), "direct first");
+    let dpos = |needle: &str| {
+        drugs
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle} not in drugs.md"))
+    };
+    assert!(
+        dpos("## Direct: drugs that target R itself") < dpos("## Conflicts"),
+        "direct first"
+    );
     assert!(
         drugs.contains("4 drugs in the store target R itself or a gene in its pre-image"),
         "intro counts: {drugs}"
     );
-    assert!(drugs.contains("2 direct"), "intro counts the direct drugs: {drugs}");
+    assert!(
+        drugs.contains("2 direct"),
+        "intro counts the direct drugs: {drugs}"
+    );
     let direct_section =
         &drugs[dpos("## Direct: drugs that target R itself")..dpos("## Conflicts")];
     assert!(
         direct_section.contains("- DRUGD -> R (action on target: INHIBITOR"),
         "direct section: {direct_section}"
     );
-    assert!(direct_section.contains("pushes the readout down"), "direct net effect");
+    assert!(
+        direct_section.contains("pushes the readout down"),
+        "direct net effect"
+    );
     assert!(
         !direct_section.contains("DRUGD also reaches"),
         "DRUGD has no walked route to cross-reference"
@@ -420,12 +489,21 @@ fn toy_direct_drug_on_the_readout() {
     let both_ways =
         &drugs[dpos("## Conflicts: drugs that argue both ways")..dpos("### Shared genes")];
     assert!(both_ways.contains("DRUGB"), "DRUGB still argues both ways");
-    assert!(!both_ways.contains("DRUGE"), "direct effect must not merge: {both_ways}");
+    assert!(
+        !both_ways.contains("DRUGE"),
+        "direct effect must not merge: {both_ways}"
+    );
     assert!(!both_ways.contains("DRUGD"));
     let up = &drugs[dpos("## Drugs that push R up")..];
-    assert!(up.contains("DRUGE -> B -> R (nets +1)"), "walked group: {up}");
+    assert!(
+        up.contains("DRUGE -> B -> R (nets +1)"),
+        "walked group: {up}"
+    );
     let down = &drugs[dpos("## Drugs that push R down")..dpos("## Drugs that push R up")];
-    assert!(!down.contains("DRUGD"), "a direct-only drug is in no walked group");
+    assert!(
+        !down.contains("DRUGD"),
+        "a direct-only drug is in no walked group"
+    );
 
     // paths.tsv: the distance-0 rows lead the table.
     let tsv = std::fs::read_to_string(dir.join("paths.tsv")).unwrap();
@@ -437,11 +515,13 @@ fn toy_direct_drug_on_the_readout() {
         rows[1]
     );
     assert!(
-        rows.iter().any(|r| r.starts_with("DRUGD\tR\t") && r.contains("\t0\t+1\t-1\tR")),
+        rows.iter()
+            .any(|r| r.starts_with("DRUGD\tR\t") && r.contains("\t0\t+1\t-1\tR")),
         "DRUGD row carries distance 0 and the readout alone as its path: {rows:?}"
     );
     assert!(
-        rows.iter().any(|r| r.starts_with("DRUGE\tR\t") && r.contains("\t0\t")),
+        rows.iter()
+            .any(|r| r.starts_with("DRUGE\tR\t") && r.contains("\t0\t")),
         "DRUGE has a distance-0 row too: {rows:?}"
     );
 
@@ -456,8 +536,7 @@ fn toy_direct_drug_on_the_readout() {
         "summary: {summary}"
     );
     assert!(
-        summary.find("DRUGD blocks R itself").unwrap()
-            < summary.find("DRUGA blocks A").unwrap(),
+        summary.find("DRUGD blocks R itself").unwrap() < summary.find("DRUGA blocks A").unwrap(),
         "direct routes come first in the summary"
     );
 
@@ -467,7 +546,10 @@ fn toy_direct_drug_on_the_readout() {
     assert!(dot.contains("\"DRUGD\" -> \"R\""), "dot: {dot}");
     assert!(dot.contains("\"DRUGE\" -> \"R\""), "dot: {dot}");
     let html = std::fs::read_to_string(dir.join("subgraph_drugs.html")).unwrap();
-    assert!(html.contains("DRUGD") && html.contains("DRUGE"), "html draws the direct drugs");
+    assert!(
+        html.contains("DRUGD") && html.contains("DRUGE"),
+        "html draws the direct drugs"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -477,15 +559,28 @@ fn toy_no_drugs_writes_gene_artifacts_only() {
     let pre = ladder::preimage(&toy(), "R", ladder::MAX_HOPS);
     let dir = test_dir("nodrugs");
     let prov = toy_provenance(None);
-    let written =
-        report::write_artifacts(&dir, &pre, None, ladder::MAX_HOPS, &prov, None)
-            .expect("write artifacts");
-    for f in ["report.md", "paths_genes.tsv", "subgraph_paths.html", "summary.txt", "reproduce.sh"] {
+    let written = report::write_artifacts(&dir, &pre, None, ladder::MAX_HOPS, &prov, None)
+        .expect("write artifacts");
+    for f in [
+        "report.md",
+        "paths_genes.tsv",
+        "subgraph_paths.html",
+        "summary.txt",
+        "reproduce.sh",
+    ] {
         assert!(dir.join(f).is_file(), "{f} missing");
         assert!(written.contains(&f.to_string()));
     }
-    for f in ["drugs.md", "paths.tsv", "subgraph_drugs.html", "subgraph_drugs.dot"] {
-        assert!(!dir.join(f).exists(), "{f} must not be written under --no-drugs");
+    for f in [
+        "drugs.md",
+        "paths.tsv",
+        "subgraph_drugs.html",
+        "subgraph_drugs.dot",
+    ] {
+        assert!(
+            !dir.join(f).exists(),
+            "{f} must not be written under --no-drugs"
+        );
     }
 
     // The no-drugs script: --no-drugs on the analysis line, no
@@ -497,14 +592,20 @@ fn toy_no_drugs_writes_gene_artifacts_only() {
         "no load step without a drug layer: {sh}"
     );
     assert!(!sh.contains("MECHANISMS_SHA256"), "no drug pins: {sh}");
-    assert!(sh.contains("EDGES_SHA256=\"toyedgeshash\""), "edges pinned: {sh}");
+    assert!(
+        sh.contains("EDGES_SHA256=\"toyedgeshash\""),
+        "edges pinned: {sh}"
+    );
     let md = std::fs::read_to_string(dir.join("report.md")).unwrap();
     assert!(md.contains("- store drug layer: no drug layer (--no-drugs)"));
     assert!(md.contains("No drug layer was computed (--no-drugs)"));
 
     // Under --no-drugs the summary tells the top gene routes.
     let summary = std::fs::read_to_string(dir.join("summary.txt")).unwrap();
-    assert!(summary.contains("In the published wiring, A switches on R."), "summary: {summary}");
+    assert!(
+        summary.contains("In the published wiring, A switches on R."),
+        "summary: {summary}"
+    );
     assert!(summary.contains("In the published wiring, K switches off R."));
     assert!(summary.contains("In the published wiring, K switches on A, and A switches on R."));
 
@@ -514,8 +615,13 @@ fn toy_no_drugs_writes_gene_artifacts_only() {
 #[test]
 fn toy_tissue_completeness_groups_and_filter() {
     let mut map = std::collections::BTreeMap::new();
-    let put = |map: &mut std::collections::BTreeMap<String, Vec<String>>, gene: &str, tissues: &[&str]| {
-        map.insert(gene.to_string(), tissues.iter().map(|t| t.to_string()).collect());
+    let put = |map: &mut std::collections::BTreeMap<String, Vec<String>>,
+               gene: &str,
+               tissues: &[&str]| {
+        map.insert(
+            gene.to_string(),
+            tissues.iter().map(|t| t.to_string()).collect(),
+        );
     };
     put(&mut map, "A", &["liver"]);
     put(&mut map, "B", &["liver", "lung"]);
@@ -530,10 +636,8 @@ fn toy_tissue_completeness_groups_and_filter() {
 
     // The JSON shape parses to the same map; tissue names match
     // case-insensitively and come back in the sidecar's spelling.
-    let parsed = TissueMap::from_json(
-        br#"{"A": ["liver"], "R": ["liver", "lung"]}"#,
-    )
-    .expect("parse sidecar");
+    let parsed = TissueMap::from_json(br#"{"A": ["liver"], "R": ["liver", "lung"]}"#)
+        .expect("parse sidecar");
     assert_eq!(parsed.tissues_of("A").join(","), "liver");
     assert_eq!(tissues.canonical_tissue("LIVER").as_deref(), Some("liver"));
     assert_eq!(tissues.canonical_tissue("spleen"), None);
@@ -548,27 +652,48 @@ fn toy_tissue_completeness_groups_and_filter() {
 
     let dir = test_dir("tissue");
     let mut prov = toy_provenance(Some((3, 0)));
-    prov.tissue = TissueStamp::Present { genes: 9, tissues: 2, filter: None };
-    report::write_artifacts(&dir, &pre, Some(&paths), ladder::MAX_HOPS, &prov, Some(&tissues))
-        .expect("write artifacts");
+    prov.tissue = TissueStamp::Present {
+        genes: 9,
+        tissues: 2,
+        filter: None,
+    };
+    report::write_artifacts(
+        &dir,
+        &pre,
+        Some(&paths),
+        ladder::MAX_HOPS,
+        &prov,
+        Some(&tissues),
+    )
+    .expect("write artifacts");
 
     let md = std::fs::read_to_string(dir.join("report.md")).unwrap();
-    assert!(md.contains("sidecar present: 9 genes across 2 tissues"), "stamp: {md}");
+    assert!(
+        md.contains("present: 9 expressed genes/complexes across 2 tissues"),
+        "stamp: {md}"
+    );
 
     let drugs = std::fs::read_to_string(dir.join("drugs.md")).unwrap();
-    assert!(drugs.contains("tissue-complete in: liver"), "drugs.md: {drugs}");
+    assert!(
+        drugs.contains("tissue-complete in: liver"),
+        "drugs.md: {drugs}"
+    );
     assert!(drugs.contains("tissue-complete in: lung"));
     assert!(drugs.contains("tissue-complete in: no tissue in the sidecar"));
     let by_tissue = &drugs[drugs.find("## Drug paths grouped by tissue").unwrap()..];
-    let liver = &by_tissue[by_tissue.find("### liver").unwrap()..by_tissue.find("### lung").unwrap()];
+    let liver =
+        &by_tissue[by_tissue.find("### liver").unwrap()..by_tissue.find("### lung").unwrap()];
     assert!(liver.contains("DRUGA"), "liver group: {liver}");
     let lung = &by_tissue[by_tissue.find("### lung").unwrap()..];
     assert!(lung.contains("DRUGB"), "lung group: {lung}");
 
     let summary = std::fs::read_to_string(dir.join("summary.txt")).unwrap();
-    assert!(summary.contains("Every gene on this route is expressed in liver."), "summary: {summary}");
+    assert!(
+        summary.contains("Every gene on this route is expressed in liver."),
+        "summary: {summary}"
+    );
     assert!(summary.contains("Every gene on this route is expressed in lung."));
-    assert!(summary.contains("No single tissue in the sidecar expresses every gene on this route."));
+    assert!(summary.contains("No single tissue expresses every gene on this route."));
 
     // The --tissue filter: only liver-expressed genes count.
     // E (lung only) and F (lung only) fall out of the pre-image.
@@ -576,7 +701,11 @@ fn toy_tissue_completeness_groups_and_filter() {
     let filtered = ladder::filter_genes(&toy(), &|g: &str| keep.contains(g));
     let pre_liver = ladder::preimage(&filtered, "R", ladder::MAX_HOPS);
     let names: Vec<&str> = pre_liver.genes.keys().map(String::as_str).collect();
-    assert_eq!(names, ["A", "B", "C", "D", "G", "K"], "liver pre-image: {names:?}");
+    assert_eq!(
+        names,
+        ["A", "B", "C", "D", "G", "K"],
+        "liver pre-image: {names:?}"
+    );
     assert_eq!(pre_liver.genes["G"].distance, 3);
 
     std::fs::remove_dir_all(&dir).ok();
@@ -634,8 +763,14 @@ fn toy_manifest_lists_and_hashes_the_artifacts() {
     assert_eq!(parsed["inputs"]["mechanisms"], serde_json::Value::Null);
 
     let listed = parsed["artifacts"].as_object().unwrap();
-    assert!(!listed.contains_key("manifest.json"), "the manifest does not hash itself");
-    assert!(listed.contains_key("reproduce.sh"), "reproduce.sh is a hashed artifact");
+    assert!(
+        !listed.contains_key("manifest.json"),
+        "the manifest does not hash itself"
+    );
+    assert!(
+        listed.contains_key("reproduce.sh"),
+        "reproduce.sh is a hashed artifact"
+    );
     assert_eq!(listed.len(), written.len());
     for name in &written {
         let bytes = std::fs::read(dir.join(name)).unwrap();
@@ -658,29 +793,53 @@ fn toy_reproduce_script_pins_versions_and_carries_flags() {
     let sh = report::reproduce_script(&pre, ladder::MAX_HOPS, &prov);
     // Header: what it reproduces, the readout, the run stamp.
     assert!(sh.starts_with("#!/bin/sh"), "script: {sh}");
-    assert!(sh.contains("who can reach R?"), "header names the readout: {sh}");
-    assert!(sh.contains("20000101-000000"), "header carries the run stamp: {sh}");
+    assert!(
+        sh.contains("who can reach R?"),
+        "header names the readout: {sh}"
+    );
+    assert!(
+        sh.contains("20000101-000000"),
+        "header carries the run stamp: {sh}"
+    );
     // Pins block, with this run's values.
     assert!(sh.contains("TOOL_VERSION=\"0.1.0\""), "tool pin: {sh}");
     assert!(
         sh.contains("# TOOL_COMMIT: not recorded"),
         "a null commit is emitted as a comment: {sh}"
     );
-    assert!(sh.contains("EDGES_SHA256=\"toyedgeshash\""), "edges pin: {sh}");
-    assert!(sh.contains("MECHANISMS_SHA256=\"toymechhash\""), "mechanisms pin: {sh}");
+    assert!(
+        sh.contains("EDGES_SHA256=\"toyedgeshash\""),
+        "edges pin: {sh}"
+    );
+    assert!(
+        sh.contains("MECHANISMS_SHA256=\"toymechhash\""),
+        "mechanisms pin: {sh}"
+    );
     assert!(
         sh.contains("no immutable release"),
         "the pins say the hash is the lock: {sh}"
     );
-    // Canonical commands for the public layout.
-    assert!(sh.contains("cargo install --path crates/brakecheck-cli"), "install: {sh}");
-    assert!(sh.lines().any(|l| l == "brakecheck-cli load"), "load step: {sh}");
-    assert!(sh.contains("3 drugs and 0 diseases"), "store counts named: {sh}");
-    // The verification step rehashes both data files and stops
-    // the script before the analysis step.
-    assert!(sh.contains("sha256sum data/edges.json"), "edges rehashed: {sh}");
+    // Canonical commands for the public layout (portable sha256_file + isolated ./store-repro).
     assert!(
-        sh.contains("sha256sum data/opentargets_drug_mechanisms.json"),
+        sh.contains("cargo install --locked --path crates/brakecheck-cli"),
+        "install: {sh}"
+    );
+    assert!(
+        sh.contains("brakecheck-cli --store ./store-repro load"),
+        "isolated load step: {sh}"
+    );
+    assert!(
+        sh.contains("3 drugs and 0 diseases"),
+        "store counts named: {sh}"
+    );
+    // Portable sha256 helper works on both Linux and macOS, and verifies BEFORE rebuilding.
+    assert!(sh.contains("sha256_file()"), "portable sha256 helper: {sh}");
+    assert!(
+        sh.contains("sha256_file data/edges.json"),
+        "edges rehashed: {sh}"
+    );
+    assert!(
+        sh.contains("sha256_file data/opentargets_drug_mechanisms.json"),
         "mechanisms rehashed: {sh}"
     );
     assert!(sh.contains("SOURCE DATA HAS MOVED"), "mismatch line: {sh}");
@@ -690,41 +849,63 @@ fn toy_reproduce_script_pins_versions_and_carries_flags() {
     );
     assert!(sh.contains("exit 1"), "mismatch exits non-zero: {sh}");
     let verify = sh.find("SOURCE DATA HAS MOVED").unwrap();
-    let analysis = sh.find("brakecheck-cli influence").unwrap();
-    assert!(verify < analysis, "the check runs before the analysis");
-    // The analysis line is exactly the readout plus this run's flags.
-    let cmd = sh.lines().find(|l| l.starts_with("brakecheck-cli influence")).unwrap();
+    let load_pos = sh
+        .find("brakecheck-cli --store ./store-repro load")
+        .unwrap();
+    let analysis = sh
+        .find("brakecheck-cli --store ./store-repro influence")
+        .unwrap();
+    assert!(
+        verify < load_pos && load_pos < analysis,
+        "hash verify runs before load & analysis"
+    );
+    let cmd = sh
+        .lines()
+        .find(|l| l.starts_with("brakecheck-cli --store ./store-repro influence"))
+        .unwrap();
     assert_eq!(
         cmd,
-        format!("brakecheck-cli influence --readout R --max-hops {}", ladder::MAX_HOPS)
+        format!(
+            "brakecheck-cli --store ./store-repro influence --readout R --max-hops {}",
+            ladder::MAX_HOPS
+        )
     );
-    // Closing note: manifests compared, inputs already verified.
     assert!(sh.contains("Final check"), "closing note: {sh}");
-    assert!(sh.contains("already verified in step 3"), "closing note: {sh}");
+    assert!(
+        sh.contains("byte for byte"),
+        "closing note clarifies deterministic files: {sh}"
+    );
 
     // A recorded commit is pinned as a value, not a comment.
     let mut prov2 = toy_provenance(Some((3, 0)));
     prov2.git_commit = Some("abc1234".to_string());
     let sh2 = report::reproduce_script(&pre, ladder::MAX_HOPS, &prov2);
     assert!(sh2.contains("TOOL_COMMIT=\"abc1234\""), "commit pin: {sh2}");
-    assert!(!sh2.contains("# TOOL_COMMIT: not recorded"), "commit pin: {sh2}");
+    assert!(
+        !sh2.contains("# TOOL_COMMIT: not recorded"),
+        "commit pin: {sh2}"
+    );
 
-    // An Open Targets release source pins OT_RELEASE instead of
-    // a mechanisms hash, and then there is no mechanisms rehash.
+    // An Open Targets release source pins OT_RELEASE instead of a mechanisms hash.
     let mut prov3 = toy_provenance(Some((3, 0)));
     prov3.drug_source = Some(DrugSource::Release("26.12".to_string()));
     let sh3 = report::reproduce_script(&pre, ladder::MAX_HOPS, &prov3);
     assert!(sh3.contains("OT_RELEASE=\"26.12\""), "release pin: {sh3}");
     assert!(!sh3.contains("MECHANISMS_SHA256"), "release pin: {sh3}");
-    assert!(!sh3.contains("sha256sum data/opentargets_drug_mechanisms.json"));
+    assert!(!sh3.contains("sha256_file data/opentargets_drug_mechanisms.json"));
 
-    // A tissue-filtered run carries the flag, in the sidecar's
-    // canonical spelling.
+    // A tissue-filtered run carries the flag, properly quoted if it contains spaces.
     let mut prov4 = toy_provenance(Some((3, 0)));
-    prov4.tissue =
-        TissueStamp::Present { genes: 9, tissues: 2, filter: Some("liver".to_string()) };
+    prov4.tissue = TissueStamp::Present {
+        genes: 9,
+        tissues: 2,
+        filter: Some("Skin - Not Sun Exposed (Suprapubic)".to_string()),
+    };
     let sh4 = report::reproduce_script(&pre, ladder::MAX_HOPS, &prov4);
-    assert!(sh4.contains("--tissue liver"), "tissue flag: {sh4}");
+    assert!(
+        sh4.contains("--tissue 'Skin - Not Sun Exposed (Suprapubic)'"),
+        "quoted tissue flag: {sh4}"
+    );
 
     // Full-layer source pins opentargets_mechanisms_full.json and diseases_full.json.
     let mut prov5 = toy_provenance(Some((7464, 1074)));
@@ -732,8 +913,14 @@ fn toy_reproduce_script_pins_versions_and_carries_flags() {
         sha256: "fullmechhash".to_string(),
     });
     let sh5 = report::reproduce_script(&pre, ladder::MAX_HOPS, &prov5);
-    assert!(sh5.contains("opentargets_mechanisms_full.json"), "full mech pin: {sh5}");
-    assert!(sh5.contains("opentargets_diseases_full.json"), "full disease flag: {sh5}");
+    assert!(
+        sh5.contains("opentargets_mechanisms_full.json"),
+        "full mech pin: {sh5}"
+    );
+    assert!(
+        sh5.contains("opentargets_diseases_full.json"),
+        "full disease flag: {sh5}"
+    );
 }
 
 #[test]
@@ -744,9 +931,15 @@ fn action_sign_handles_inverse_agonists_and_all_ot_classes() {
     assert_eq!(report::action_sign(Some("ANTAGONIST")), -1);
     assert_eq!(report::action_sign(Some("ALLOSTERIC ANTAGONIST")), -1);
     assert_eq!(report::action_sign(Some("BLOCKER")), -1);
-    assert_eq!(report::action_sign(Some("NEGATIVE ALLOSTERIC MODULATOR")), -1);
+    assert_eq!(
+        report::action_sign(Some("NEGATIVE ALLOSTERIC MODULATOR")),
+        -1
+    );
     assert_eq!(report::action_sign(Some("NEGATIVE MODULATOR")), -1);
-    assert_eq!(report::action_sign(Some("GENE EDITING NEGATIVE MODULATOR")), -1);
+    assert_eq!(
+        report::action_sign(Some("GENE EDITING NEGATIVE MODULATOR")),
+        -1
+    );
     assert_eq!(report::action_sign(Some("DEGRADER")), -1);
     assert_eq!(report::action_sign(Some("DISRUPTING AGENT")), -1);
     assert_eq!(report::action_sign(Some("PROTEOLYTIC ENZYME")), -1);
@@ -755,7 +948,10 @@ fn action_sign_handles_inverse_agonists_and_all_ot_classes() {
     assert_eq!(report::action_sign(Some("AGONIST")), 1);
     assert_eq!(report::action_sign(Some("PARTIAL AGONIST")), 1);
     assert_eq!(report::action_sign(Some("ACTIVATOR")), 1);
-    assert_eq!(report::action_sign(Some("POSITIVE ALLOSTERIC MODULATOR")), 1);
+    assert_eq!(
+        report::action_sign(Some("POSITIVE ALLOSTERIC MODULATOR")),
+        1
+    );
     assert_eq!(report::action_sign(Some("POSITIVE MODULATOR")), 1);
     assert_eq!(report::action_sign(Some("OPENER")), 1);
     assert_eq!(report::action_sign(Some("EXOGENOUS PROTEIN")), 1);
@@ -796,7 +992,118 @@ fn drugs_markdown_surfaces_safety_warnings() {
         None,
         Some(&warnings),
     );
-    assert!(md.contains("DRUGD [WITHDRAWN] -> R"), "inline badge missing:\n{md}");
-    assert!(md.contains("## Safety warnings"), "summary section missing:\n{md}");
-    assert!(md.contains("severe rhabdomyolysis"), "warning detail missing:\n{md}");
+    assert!(
+        md.contains("DRUGD [WITHDRAWN] -> R"),
+        "inline badge missing:\n{md}"
+    );
+    assert!(
+        md.contains("## Safety warnings"),
+        "summary section missing:\n{md}"
+    );
+    assert!(
+        md.contains("severe rhabdomyolysis"),
+        "warning detail missing:\n{md}"
+    );
+}
+
+#[test]
+fn unknown_action_direction_draws_neutral_dot_not_activating_arrow() {
+    let pre = ladder::preimage(&toy(), "R", ladder::MAX_HOPS);
+    let actions = vec![DrugTargetAction {
+        drug: "BINDERX".to_string(),
+        target: "A".to_string(),
+        action: Some("BINDING AGENT".to_string()),
+        mechanism: Some("A binder".to_string()),
+    }];
+    let paths = report::build_drug_paths(&pre, &actions);
+    let dot = report::subgraph_drugs_dot(&pre, &paths);
+    assert!(
+        dot.contains("\"BINDERX\" -> \"A\" [arrowhead=odot"),
+        "unknown-direction drug must use arrowhead=odot in DOT:\n{dot}"
+    );
+    let html = report::subgraph_drugs_html(&pre, &paths);
+    assert!(
+        html.contains("marker-end=\"url(#dot)\""),
+        "unknown-direction drug must use #dot marker in SVG:\n{html}"
+    );
+}
+
+#[test]
+fn ranked_stat6_influence_surfaces_ruxolitinib_and_dupilumab_and_is_deterministic() {
+    let store_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../store");
+    if !store_path.exists() {
+        return;
+    }
+    let db = brakecheck::store::open_store_read_only(&store_path).expect("open store");
+    let mut conn = db.connect().expect("connect");
+    let (adj, weights) = ladder::load_graph_from_store(&mut conn).expect("load graph");
+    let actions = brakecheck::queries::all_drug_target_actions(&mut conn).expect("actions");
+    let warnings = brakecheck::queries::all_drug_warnings_from_store(&mut conn).expect("warnings");
+
+    // Two runs over the same graph must produce byte-for-byte identical deterministic artifacts.
+    let pre1 = ladder::preimage(&adj, "STAT6", ladder::MAX_HOPS);
+    let pre2 = ladder::preimage(&adj, "STAT6", ladder::MAX_HOPS);
+    assert_eq!(
+        report::paths_genes_tsv(&pre1),
+        report::paths_genes_tsv(&pre2),
+        "paths_genes.tsv must be deterministic"
+    );
+
+    let paths1 = report::build_drug_paths(&pre1, &actions);
+    let paths2 = report::build_drug_paths(&pre2, &actions);
+    assert_eq!(
+        report::paths_tsv(&paths1),
+        report::paths_tsv(&paths2),
+        "paths.tsv must be deterministic"
+    );
+
+    // Ranking puts 1-hop JAK2 inhibitor RUXOLITINIB and 2-hop IL4R antagonist DUPILUMAB
+    // in horizon_dominant_down instead of dumping all 4,673 drugs into "conflicts".
+    let summary = report::summarize_influence(
+        &pre1,
+        &paths1,
+        ladder::MAX_HOPS,
+        None,
+        &weights,
+        Some(&warnings),
+        500,
+    );
+    let rux = summary
+        .horizon_dominant_down
+        .iter()
+        .find(|r| r.drug == "RUXOLITINIB")
+        .expect("RUXOLITINIB must rank in horizon_dominant_down on STAT6");
+    assert_eq!(rux.shortest_hops, 1);
+    assert_eq!(rux.margin, Some(2));
+    assert!(rux
+        .warning_badge
+        .as_deref()
+        .unwrap_or("")
+        .contains("BLACK BOX"));
+
+    let dupi = summary
+        .horizon_dominant_down
+        .iter()
+        .find(|r| r.drug == "DUPILUMAB")
+        .expect("DUPILUMAB must rank in horizon_dominant_down on STAT6");
+    assert_eq!(dupi.shortest_hops, 2);
+    assert_eq!(dupi.margin, Some(2));
+    assert!(dupi.warning_badge.is_none());
+
+    // Compact drugs.md must stay readable (< 500 KB, not 71 MB).
+    let prov = toy_provenance(Some((7464, 1074)));
+    let md = report::drugs_markdown_full(
+        &pre1,
+        &paths1,
+        ladder::MAX_HOPS,
+        &prov,
+        None,
+        Some(&warnings),
+        &weights,
+    );
+    assert!(
+        md.len() < 512 * 1024,
+        "compact drugs.md exceeded 512 KB: {} bytes",
+        md.len()
+    );
 }

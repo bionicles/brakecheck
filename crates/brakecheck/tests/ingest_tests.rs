@@ -1,22 +1,13 @@
 //! Ingest check: running the INGEST.md recipe over the filed raw
-//! OmniPath TSV must reproduce the filed edges.json exactly — counts
-//! and the deduped edge list, in order.
+//! OmniPath TSV must reproduce the filed edges.json exactly — counts,
+//! clean PubMed IDs, and the deduped edge list, in order.
 
 use std::path::PathBuf;
 
 use brakecheck::omnipath::{self, EdgeFile};
 
 fn data_dir() -> PathBuf {
-    // Repo layout: data/ sits at the workspace root (../../data).
-    // The development tree nests the workspace one level deeper
-    // (../../../data). Use whichever holds the filed edge list.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo = root.join("../../data");
-    if repo.join("edges.json").exists() {
-        repo
-    } else {
-        root.join("../../../data")
-    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
 #[test]
@@ -34,4 +25,27 @@ fn ingest_reproduces_filed_edge_list() {
     assert_eq!(built.counts.activates, 63747);
     assert_eq!(built.counts.inhibits, 6642);
     assert_eq!(built.edges, filed.edges);
+
+    // Every printed paper and every stored PMID must be a plausible PubMed ID
+    // (no 1-3 digit fragments, no glued 14-16 digit pairs, no legacy MEDLINE UIs).
+    for e in &filed.edges {
+        let p = e.paper.strip_prefix("PMID:").expect("PMID prefix");
+        let n: u64 = p.parse().expect("numeric printed PMID");
+        assert!(
+            (1_000..=45_000_000).contains(&n),
+            "implausible printed PMID {} on {} -> {}",
+            e.paper,
+            e.source,
+            e.target
+        );
+        for pmid in &e.pmids {
+            let num: u64 = pmid.parse().expect("numeric pmid");
+            assert!(
+                (1_000..=45_000_000).contains(&num),
+                "implausible PMID {pmid} on {} -> {}",
+                e.source,
+                e.target
+            );
+        }
+    }
 }

@@ -1,23 +1,33 @@
-//! OmniPath ingest (port of ingest.py, following INGEST.md exactly).
+//! OmniPath signed interaction ingest, following `INGEST.md`.
 //!
 //! Filing rules:
-//! - ACTIVATES iff is_stimulation True and is_inhibition False
-//! - INHIBITS  iff is_stimulation False and is_inhibition True
-//! - drop rows where both/neither, is_directed False, either gene
-//!   symbol missing, no PMID in references, or source == target
-//! - dedup on (source, target, sign): one edge, union of sources and
-//!   PMIDs in encounter order, printed paper = first PMID
+//! - `ACTIVATES` iff `is_stimulation == True` and `is_inhibition == False`
+//! - `INHIBITS`  iff `is_stimulation == False` and `is_inhibition == True`
+//! - Drop rows where both/neither sign holds, `is_directed != True`, either
+//!   gene symbol is missing, no valid PubMed ID appears in `references`, or
+//!   `source == target` (self-loop).
+//! - Deduplicate on `(source, target, sign)`: one edge, union of sources and
+//!   PMIDs in encounter order, printed `paper = "PMID:<first valid pmid>"`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
 
-/// The exact download recipe from INGEST.md: full signed directed
-/// human set, curated `omnipath` dataset only (no pathwayextra /
-/// kinaseextra — those carry no literature reference).
+/// The exact download recipe from `INGEST.md`: full signed directed
+/// human set, curated `omnipath` dataset only (no `pathwayextra` /
+/// `kinaseextra` — those carry no literature reference).
 pub const OMNIPATH_URL: &str = "https://omnipathdb.org/interactions?datasets=omnipath&organisms=9606&format=tsv&genesymbols=1&fields=sources,references";
+
+/// Maximum HTTP response body size when downloading OmniPath TSV (128 MiB;
+/// the current curated human pull is ~13 MiB, exceeding ureq's 10 MiB default).
+const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Plausible PubMed ID range: rejects 1–3 digit fragments (`15`, `749`),
+/// old 8-digit MEDLINE UIs (`>= 75_000_000`), and 9-digit typos.
+const MIN_VALID_PMID: u64 = 1_000;
+const MAX_VALID_PMID: u64 = 45_000_000;
 
 /// One deduped signed edge, the shape of `data/edges.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,16 +73,48 @@ impl EdgeFile {
     }
 }
 
-/// Download the OmniPath TSV per the INGEST.md recipe.
+/// Download the OmniPath TSV per the `INGEST.md` recipe.
 pub fn download_tsv() -> Result<String> {
     let agent = crate::http_agent();
     let mut resp = agent.get(OMNIPATH_URL).call()?;
-    Ok(resp.body_mut().read_to_string()?)
+    Ok(resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_DOWNLOAD_BYTES)
+        .read_to_string()?)
 }
 
-/// Extract PMIDs from an OmniPath `references` field: a semicolon list
-/// of `SOURCE:PMID` pairs; the PMID is the run of digits after the
-/// last colon of each entry (the Python used the regex `:(\d+)$`).
+fn is_valid_pmid_str(s: &str) -> bool {
+    if s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    matches!(s.parse::<u64>(), Ok(v) if (MIN_VALID_PMID..=MAX_VALID_PMID).contains(&v))
+}
+
+/// Attempt to split two glued 7–8 digit PMIDs (e.g. `"1141862311418620"`
+/// or `"933086311780069"`) into their component valid PMIDs.
+fn split_glued_pmid(tail: &str) -> Option<(String, String)> {
+    let len = tail.len();
+    if !(14..=16).contains(&len) || !tail.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // Try split points that yield 7- or 8-digit valid PMIDs on both sides.
+    for split in [7usize, 8usize] {
+        if split < len && (len - split) >= 7 && (len - split) <= 8 {
+            let (a, b) = tail.split_at(split);
+            if is_valid_pmid_str(a) && is_valid_pmid_str(b) {
+                return Some((a.to_string(), b.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// Extract valid PubMed IDs from an OmniPath `references` field: a
+/// semicolon-separated list of `SOURCE:PMID` pairs. Rejects implausible
+/// IDs (`< 1_000` or `> 45_000_000`, e.g. truncated fragments and legacy
+/// MEDLINE UIs) and splits 14–16 digit glued PMID pairs when both halves
+/// are valid PMIDs.
 pub fn parse_pmids(references: &str) -> Vec<String> {
     let mut pmids = Vec::new();
     for entry in references.split(';') {
@@ -81,8 +123,11 @@ pub fn parse_pmids(references: &str) -> Vec<String> {
             continue;
         }
         if let Some((_, tail)) = entry.rsplit_once(':') {
-            if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            if is_valid_pmid_str(tail) {
                 pmids.push(tail.to_string());
+            } else if let Some((a, b)) = split_glued_pmid(tail) {
+                pmids.push(a);
+                pmids.push(b);
             }
         }
     }
@@ -97,8 +142,7 @@ fn split_list(field: &str) -> Vec<String> {
         .collect()
 }
 
-/// Run the ingest over raw OmniPath TSV text: filter, then dedup.
-/// Mirrors ingest.py line for line, including encounter-order unions.
+/// Run the ingest over raw OmniPath TSV text: filter, then deduplicate.
 pub fn ingest_tsv(tsv: &str) -> Result<EdgeFile> {
     let mut lines = tsv.lines();
     let header_line = lines.next().ok_or("empty TSV: no header row")?;
@@ -123,7 +167,6 @@ pub fn ingest_tsv(tsv: &str) -> Result<EdgeFile> {
     }
 
     let mut counts = Counts::default();
-    // Kept rows, in encounter order: (src, tgt, sign, sources, pmids).
     type KeptRow = (String, String, String, Vec<String>, Vec<String>);
     let mut kept: Vec<KeptRow> = Vec::new();
     for line in lines {
@@ -152,12 +195,18 @@ pub fn ingest_tsv(tsv: &str) -> Result<EdgeFile> {
             continue;
         }
         let sources = split_list(get(&fields, c_sources));
-        kept.push((src.to_string(), tgt.to_string(), sign.to_string(), sources, pmids));
+        kept.push((
+            src.to_string(),
+            tgt.to_string(),
+            sign.to_string(),
+            sources,
+            pmids,
+        ));
     }
     counts.rows_after_filter = kept.len();
 
     // Dedup on (source, target, sign), unioning sources and PMIDs in
-    // encounter order — the Python used an insertion-ordered dict.
+    // encounter order.
     let mut index: HashMap<(String, String, String), usize> = HashMap::new();
     let mut edges: Vec<Edge> = Vec::new();
     for (src, tgt, sign, sources, pmids) in kept {
@@ -195,7 +244,7 @@ pub fn ingest_tsv(tsv: &str) -> Result<EdgeFile> {
     }
 
     counts.edges_after_dedup = edges.len();
-    let mut genes = std::collections::HashSet::new();
+    let mut genes = HashSet::new();
     for e in &edges {
         genes.insert(&e.source);
         genes.insert(&e.target);
@@ -205,4 +254,16 @@ pub fn ingest_tsv(tsv: &str) -> Result<EdgeFile> {
     counts.inhibits = edges.iter().filter(|e| e.sign == "INHIBITS").count();
 
     Ok(EdgeFile { counts, edges })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_pmids_filters_bogus_and_splits_glued() {
+        let raw = "SRC:749;SRC:196269035;SRC:93259136;SRC:1141862311418620;SRC:8609418";
+        let got = parse_pmids(raw);
+        assert_eq!(got, vec!["11418623", "11418620", "8609418"]);
+    }
 }

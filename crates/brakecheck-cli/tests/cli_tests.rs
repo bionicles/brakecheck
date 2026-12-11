@@ -1,34 +1,33 @@
-//! End-to-end CLI checks: the demo still passes, and every
-//! command's output ends with the one shared disclaimer line
-//! (brakecheck::DISCLAIMER), printed once, as the last line.
+//! End-to-end CLI and MCP server integration tests:
+//! - disclaimer placement (prediction outputs only),
+//! - `claims` graph-memory write-back & recall,
+//! - `query` missing-store safety & clean Node formatting,
+//! - `influence --json` ranked summary without disk side-effects,
+//! - `SIGPIPE` broken-pipe clean exit on Unix,
+//! - full stdio JSON-RPC 2.0 MCP server session.
 
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn data_dir() -> PathBuf {
-    // Repo layout: data/ sits at the workspace root (../../data).
-    // The development tree nests the workspace one level deeper
-    // (../../../data). Use whichever holds the filed edge list.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo = root.join("../../data");
-    if repo.join("edges.json").exists() {
-        repo
-    } else {
-        root.join("../../../data")
-    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
+}
+
+fn shipped_store_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../store")
 }
 
 #[test]
-fn check_output_ends_with_the_one_disclaimer() {
-    // The constant is the demo's long-standing sentence, verbatim.
+fn check_claims_query_and_disclaimer_placement() {
     assert_eq!(
         brakecheck::DISCLAIMER,
         "These are predictions from the published graph, not clinical claims."
     );
 
     let bin = env!("CARGO_BIN_EXE_brakecheck-cli");
-    let store_dir = std::env::temp_dir()
-        .join(format!("brakecheck-cli-test-store-{}", std::process::id()));
+    let store_dir =
+        std::env::temp_dir().join(format!("brakecheck-cli-test-store-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&store_dir);
     let edges = data_dir().join("edges.json");
     let mechs = data_dir().join("opentargets_drug_mechanisms.json");
@@ -39,9 +38,15 @@ fn check_output_ends_with_the_one_disclaimer() {
         edges.to_str().unwrap(),
     ];
 
+    // 1. Load does NOT emit the clinical prediction disclaimer.
     let load = Command::new(bin)
         .args(base_args)
-        .args(["load", "--mechanisms", mechs.to_str().unwrap()])
+        .args([
+            "load",
+            "--mechanisms",
+            mechs.to_str().unwrap(),
+            "--no-enrich",
+        ])
         .output()
         .expect("run load");
     assert!(
@@ -51,13 +56,14 @@ fn check_output_ends_with_the_one_disclaimer() {
     );
     let load_out = String::from_utf8_lossy(&load.stdout);
     assert!(
-        load_out.trim_end().ends_with(brakecheck::DISCLAIMER),
-        "load output must end with the disclaimer line:\n{load_out}"
+        !load_out.contains(brakecheck::DISCLAIMER),
+        "load should not print the clinical prediction disclaimer:\n{load_out}"
     );
 
+    // 2. Check ends with DISCLAIMER once, writes explicit --through claims, and recalls via `claims`.
     let check = Command::new(bin)
         .args(base_args)
-        .arg("check")
+        .args(["check", "--through", "JAK2", "--through", "GATA3"])
         .output()
         .expect("run check");
     let stdout = String::from_utf8_lossy(&check.stdout);
@@ -66,7 +72,22 @@ fn check_output_ends_with_the_one_disclaimer() {
         "check failed: {stdout} {}",
         String::from_utf8_lossy(&check.stderr)
     );
-    assert!(stdout.contains("DEMO OK"), "demo must pass:\n{stdout}");
+    assert!(
+        stdout.contains("=== BrakeCheck: DUPILUMAB -> STAT6 ==="),
+        "expected clean header:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("DEMO OK"),
+        "DEMO OK should not appear in production output:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("-> supported (recorded in Relate"),
+        "expected JAK2 supported write-back:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("-> detour (recorded in Relate"),
+        "expected GATA3 detour write-back:\n{stdout}"
+    );
     assert!(
         stdout.trim_end().ends_with(brakecheck::DISCLAIMER),
         "check output must end with the disclaimer line:\n{stdout}"
@@ -74,8 +95,229 @@ fn check_output_ends_with_the_one_disclaimer() {
     assert_eq!(
         stdout.matches(brakecheck::DISCLAIMER).count(),
         1,
-        "the line appears exactly once in the check output"
+        "disclaimer must appear exactly once"
     );
 
-    std::fs::remove_dir_all(&store_dir).ok();
+    // 3. `claims` recalls both written claims + Paper provenance (human & JSON).
+    let claims = Command::new(bin)
+        .args(base_args)
+        .args(["claims", "--drug", "DUPILUMAB", "--json"])
+        .output()
+        .expect("run claims");
+    assert!(
+        claims.status.success(),
+        "claims failed: {}",
+        String::from_utf8_lossy(&claims.stderr)
+    );
+    let cv: serde_json::Value = serde_json::from_slice(&claims.stdout).expect("valid claims JSON");
+    assert_eq!(cv["count"], 2);
+    assert_eq!(cv["disclaimer"], brakecheck::DISCLAIMER);
+
+    // 4. Subsequent `check` recalls those claims under PRIOR GRAPH MEMORY.
+    let check2 = Command::new(bin)
+        .args(base_args)
+        .arg("check")
+        .output()
+        .expect("run check2");
+    let out2 = String::from_utf8_lossy(&check2.stdout);
+    assert!(
+        out2.contains("PRIOR GRAPH MEMORY - 2 previously verified claim(s) in Relate"),
+        "expected prior graph memory recall:\n{out2}"
+    );
+
+    // 5. `query` formats Node values cleanly without Rust Debug dumps or disclaimer.
+    let q = Command::new(bin)
+        .args(base_args)
+        .args(["query", "--cypher", "MATCH (c:Claim) RETURN c LIMIT 1"])
+        .output()
+        .expect("run query");
+    assert!(
+        q.status.success(),
+        "query failed: {}",
+        String::from_utf8_lossy(&q.stderr)
+    );
+    let qout = String::from_utf8_lossy(&q.stdout);
+    assert!(
+        qout.contains("(:Claim {"),
+        "expected Cypher-style Node formatting:\n{qout}"
+    );
+    assert!(
+        !qout.contains("PropertyMap"),
+        "must not leak Rust Debug PropertyMap dump:\n{qout}"
+    );
+    assert!(
+        !qout.contains(brakecheck::DISCLAIMER),
+        "raw Cypher query should not append clinical disclaimer"
+    );
+
+    // 6. `query` on a missing store path errors cleanly WITHOUT creating the directory.
+    let missing_dir =
+        std::env::temp_dir().join(format!("brakecheck-missing-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing_dir);
+    let q_miss = Command::new(bin)
+        .args([
+            "--store",
+            missing_dir.to_str().unwrap(),
+            "query",
+            "--cypher",
+            "RETURN 1",
+        ])
+        .output()
+        .expect("run query missing");
+    assert!(!q_miss.status.success(), "query on missing store must fail");
+    assert!(
+        !missing_dir.exists(),
+        "query on missing store must NEVER silently create an empty store directory"
+    );
+
+    // 7. `influence --json` without `--out` emits valid InfluenceSummary without writing folders.
+    let inf = Command::new(bin)
+        .args(base_args)
+        .args([
+            "influence",
+            "--readout",
+            "STAT6",
+            "--max-hops",
+            "3",
+            "--json",
+        ])
+        .output()
+        .expect("run influence --json");
+    assert!(
+        inf.status.success(),
+        "influence --json failed: {}",
+        String::from_utf8_lossy(&inf.stderr)
+    );
+    let iv: serde_json::Value = serde_json::from_slice(&inf.stdout).expect("valid influence JSON");
+    assert_eq!(iv["readout"], "STAT6");
+    assert_eq!(iv["max_hops"], 3);
+    assert_eq!(iv["disclaimer"], brakecheck::DISCLAIMER);
+
+    let _ = std::fs::remove_dir_all(&store_dir);
+}
+
+#[test]
+fn mcp_server_end_to_end_jsonrpc_session() {
+    let bin = env!("CARGO_BIN_EXE_brakecheck-cli");
+    let store_path = shipped_store_dir();
+    if !store_path.exists() {
+        return;
+    }
+
+    let mut child = Command::new(bin)
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "mcp",
+            "--read-only",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp server");
+
+    {
+        let stdin = child.stdin.as_mut().expect("mcp stdin");
+        let requests = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"brakecheck_stats","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"brakecheck_find","arguments":{"query":"Ozempic"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"brakecheck_check","arguments":{"drug":"CYSTEINE","readout":"STAT6"}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"brakecheck_check","arguments":{"drug":"Dupixent","readout":"STAT6"}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"brakecheck_claims","arguments":{"drug":"Dupixent"}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"brakecheck_influence","arguments":{"readout":"STAT6","max_hops":3,"top_n":5}}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"brakecheck_query","arguments":{"cypher":"CREATE (:Hack {x:1})"}}}"#,
+        ];
+        for req in requests {
+            writeln!(stdin, "{req}").expect("write mcp req");
+        }
+    }
+
+    let output = child.wait_with_output().expect("wait mcp");
+    assert!(
+        output.status.success(),
+        "mcp exited non-zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid JSON-RPC line"))
+        .collect();
+    // 9 requests with id -> 9 responses (notification produces no response).
+    assert_eq!(lines.len(), 9, "expected 9 responses, got {}", lines.len());
+
+    // id 1: initialize
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "brakecheck");
+    // id 2: tools/list has all 6 tools
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 6);
+    // id 3: stats
+    let stats_text = lines[2]["result"]["content"][0]["text"].as_str().unwrap();
+    let stats_json: serde_json::Value = serde_json::from_str(stats_text).unwrap();
+    assert_eq!(stats_json["counts"]["drugs"], 7464);
+    assert_eq!(stats_json["counts"]["tissues"], 51);
+    // id 4: find Ozempic -> SEMAGLUTIDE
+    assert_eq!(lines[3]["result"]["isError"], false);
+    assert!(lines[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("SEMAGLUTIDE"));
+    // id 5: check CYSTEINE refuses silent swap (isError = true)
+    assert_eq!(lines[4]["result"]["isError"], true);
+    assert!(lines[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("not auto-substituting"));
+    // id 6: check Dupixent -> STAT6 succeeds and records alias resolution
+    assert_eq!(lines[5]["result"]["isError"], false);
+    let dupi_json: serde_json::Value =
+        serde_json::from_str(lines[5]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(dupi_json["drug"], "DUPILUMAB");
+    assert_eq!(dupi_json["resolutions"][0]["input"], "Dupixent");
+    assert_eq!(dupi_json["resolutions"][0]["canonical"], "DUPILUMAB");
+    // id 7: claims recall for Dupixent returns seed claim
+    assert_eq!(lines[6]["result"]["isError"], false);
+    assert!(lines[6]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("DUPILUMAB works through JAK2 to reach STAT6"));
+    // id 8: influence returns ranked horizon_dominant_down
+    assert_eq!(lines[7]["result"]["isError"], false);
+    let inf_json: serde_json::Value =
+        serde_json::from_str(lines[7]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inf_json["readout"], "STAT6");
+    assert!(!inf_json["horizon_dominant_down"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // id 9: mutating Cypher blocked
+    assert_eq!(lines[8]["result"]["isError"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_pipe_does_not_panic() {
+    let bin = env!("CARGO_BIN_EXE_brakecheck-cli");
+    let store_path = shipped_store_dir();
+    if !store_path.exists() {
+        return;
+    }
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "\"{}\" --store \"{}\" query --cypher \"MATCH (g:Gene) RETURN g.symbol LIMIT 500\" | head -n 3",
+            bin,
+            store_path.display()
+        ))
+        .output()
+        .expect("run piped query");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !err.contains("panicked") && !err.contains("Broken pipe"),
+        "piping into head must not panic:\nstderr={err}"
+    );
 }

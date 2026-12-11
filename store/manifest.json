@@ -1,29 +1,29 @@
 {
   "format_version": 9,
-  "next_node_id": 16270,
-  "next_rel_id": 96488,
-  "checkpoint_lsn": 23,
-  "commit_ts": 29,
+  "next_node_id": 17231,
+  "next_rel_id": 361439,
+  "checkpoint_lsn": 56,
+  "commit_ts": 64,
   "node_parts": [
     {
-      "path": "nodes/0-262144-83c0d4cbe202cb6796e27a324920e99f.parquet",
+      "path": "nodes/0-262144-f3219719c50273b78cdcb82afba20f88.parquet",
       "id_lo": 0,
       "id_hi": 262144,
-      "rows": 16270,
-      "bytes": 339715
+      "rows": 17231,
+      "bytes": 1992693
     }
   ],
   "rel_parts": [
     {
-      "path": "relationships/0-262144-f736f9d9c0d46967909fd26fc5f47c02.parquet",
+      "path": "relationships/0-1000000-49c792afae7732c217056312e2649395.parquet",
       "id_lo": 0,
-      "id_hi": 262144,
-      "rows": 96488,
-      "bytes": 2260920
+      "id_hi": 1000000,
+      "rows": 361439,
+      "bytes": 4242946
     }
   ],
-  "bytes_per_node": 17.06527191716944,
-  "bytes_per_rel": 24.400688065894993,
+  "bytes_per_node": 65.52777364072357,
+  "bytes_per_rel": 18.860034803144867,
   "codec": "parquet",
   "indexes": [
     {
@@ -32,14 +32,14 @@
       "property": "text"
     },
     {
-      "name": "disease_id_idx",
+      "name": "disease_id_uniq",
       "label": "Disease",
-      "property": "id"
+      "property": "id#RANGE#disease_id_uniq"
     },
     {
-      "name": "drug_id_idx",
+      "name": "drug_id_uniq",
       "label": "Drug",
-      "property": "id"
+      "property": "id#RANGE#drug_id_uniq"
     },
     {
       "name": "drug_name_idx",
@@ -47,17 +47,78 @@
       "property": "name"
     },
     {
-      "name": "gene_symbol_idx",
+      "name": "entity_names",
       "label": "Gene",
-      "property": "symbol"
+      "property": "symbol,name,aliases#FULLTEXT#entity_names"
     },
     {
-      "name": "paper_pmid_idx",
+      "name": "gene_symbol_uniq",
+      "label": "Gene",
+      "property": "symbol#RANGE#gene_symbol_uniq"
+    },
+    {
+      "name": "paper_pmid_uniq",
       "label": "Paper",
-      "property": "pmid"
+      "property": "pmid#RANGE#paper_pmid_uniq"
+    },
+    {
+      "name": "tissue_name_uniq",
+      "label": "Tissue",
+      "property": "name#RANGE#tissue_name_uniq"
     }
   ],
-  "constraints": [],
+  "constraints": [
+    {
+      "name": "disease_id_uniq",
+      "relationship": false,
+      "label": "Disease",
+      "properties": [
+        "id"
+      ],
+      "kind": "unique",
+      "property_type": null
+    },
+    {
+      "name": "drug_id_uniq",
+      "relationship": false,
+      "label": "Drug",
+      "properties": [
+        "id"
+      ],
+      "kind": "unique",
+      "property_type": null
+    },
+    {
+      "name": "gene_symbol_uniq",
+      "relationship": false,
+      "label": "Gene",
+      "properties": [
+        "symbol"
+      ],
+      "kind": "unique",
+      "property_type": null
+    },
+    {
+      "name": "paper_pmid_uniq",
+      "relationship": false,
+      "label": "Paper",
+      "properties": [
+        "pmid"
+      ],
+      "kind": "unique",
+      "property_type": null
+    },
+    {
+      "name": "tissue_name_uniq",
+      "relationship": false,
+      "label": "Tissue",
+      "properties": [
+        "name"
+      ],
+      "kind": "unique",
+      "property_type": null
+    }
+  ],
   "theater": {
     "databases": {
       "neo4j": [
@@ -85,7 +146,7 @@
         ],
         "with_properties": []
       },
-      "disease_id_idx": {
+      "disease_id_uniq": {
         "kind": "Range",
         "relationship": false,
         "labels": [
@@ -96,7 +157,7 @@
         ],
         "with_properties": []
       },
-      "drug_id_idx": {
+      "drug_id_uniq": {
         "kind": "Range",
         "relationship": false,
         "labels": [
@@ -118,7 +179,22 @@
         ],
         "with_properties": []
       },
-      "gene_symbol_idx": {
+      "entity_names": {
+        "kind": "Fulltext",
+        "relationship": false,
+        "labels": [
+          "Gene",
+          "Drug",
+          "Disease"
+        ],
+        "properties": [
+          "symbol",
+          "name",
+          "aliases"
+        ],
+        "with_properties": []
+      },
+      "gene_symbol_uniq": {
         "kind": "Range",
         "relationship": false,
         "labels": [
@@ -129,7 +205,7 @@
         ],
         "with_properties": []
       },
-      "paper_pmid_idx": {
+      "paper_pmid_uniq": {
         "kind": "Range",
         "relationship": false,
         "labels": [
@@ -139,15 +215,42 @@
           "pmid"
         ],
         "with_properties": []
+      },
+      "tissue_name_uniq": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Tissue"
+        ],
+        "properties": [
+          "name"
+        ],
+        "with_properties": []
       }
     },
     "index_options": {
       "claim_text_idx": {},
-      "disease_id_idx": {},
-      "drug_id_idx": {},
+      "disease_id_uniq": {},
+      "drug_id_uniq": {},
       "drug_name_idx": {},
-      "gene_symbol_idx": {},
-      "paper_pmid_idx": {}
+      "entity_names": {
+        "indexConfig": {
+          "t": "map",
+          "v": {
+            "fulltext.analyzer": {
+              "t": "string",
+              "v": "standard-no-stop-words"
+            },
+            "fulltext.eventually_consistent": {
+              "t": "bool",
+              "v": false
+            }
+          }
+        }
+      },
+      "gene_symbol_uniq": {},
+      "paper_pmid_uniq": {},
+      "tissue_name_uniq": {}
     },
     "graph_types": {},
     "current_graph_type": {

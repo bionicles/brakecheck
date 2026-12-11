@@ -1,26 +1,21 @@
 //! Name resolution: the single shared search function for the
-//! whole tool. The `find` command is a thin wrapper over
-//! [`resolve`], and `check` / `influence` call the same function
-//! whenever an input name misses an exact match, so a trade name,
-//! a previous gene symbol, or a one-letter typo behaves identically
-//! everywhere.
+//! whole tool. `find` wraps [`resolve`], and `check` / `influence`
+//! / `mcp` call [`resolve_unique`] whenever an input misses an
+//! exact canonical name.
 //!
-//! Candidates are the names that actually exist in the opened
-//! store (Drug names, Gene symbols, Disease names), enriched
-//! with aliases from the Open Targets sidecar
-//! (`opentargets_aliases.json`, next to the edge file) when it
-//! is present. Cross-entity canonical name collisions (e.g. a drug
-//! synonym list that mentions a distinct drug's canonical name such
-//! as `erlotinib` listed under `GEFITINIB`) are filtered out during
-//! sidecar loading so one drug or gene can never silently alias to
-//! a completely different entity.
+//! Safety rule: [`resolve_unique`] ONLY auto-proceeds on an exact
+//! canonical name ([`Tier::Exact`]) or a unique exact alias
+//! ([`Tier::AliasExact`], such as trade name `Dupixent` → `DUPILUMAB`
+//! or previous symbol `ERBB1` → `EGFR`). Prefix, substring, and
+//! fuzzy matches are NEVER silently substituted for a drug or gene;
+//! instead they return [`UniqueResolution::Suggested`] or
+//! [`UniqueResolution::Ambiguous`] so the caller prints suggestions
+//! and exits non-zero.
 //!
-//! Ranking is deterministic. Tiers, best first: exact
-//! (canonical name, case-insensitive), then alias exact, then
-//! prefix, then substring, then fuzzy. Prefix, substring and
-//! fuzzy consider the canonical name and the aliases; within
-//! a tier a canonical hit beats an alias hit, then smaller
-//! edit distance, then name.
+//! Candidates and their cleaned aliases are loaded directly from
+//! the Relate store (`d.aliases`, `g.aliases`, `x.aliases`), with
+//! optional enrichment from `opentargets_aliases.json` when opening
+//! a store built without embedded aliases.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,7 +23,7 @@ use std::path::{Path, PathBuf};
 use relate::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{rows_as_maps, value_as_str};
+use crate::store::{params, rows_as_maps, str_value, value_as_str, value_as_string_list};
 use crate::Result;
 
 /// What kind of node a candidate (or an input) names.
@@ -67,9 +62,9 @@ pub struct Candidate {
     pub name: String,
     pub kind: Kind,
     /// ChEMBL id for drugs, MONDO id for diseases, Ensembl id
-    /// for genes when the sidecar supplied one.
+    /// for genes when available.
     pub id: Option<String>,
-    /// Aliases from the sidecar (empty without one).
+    /// Cleaned aliases (stored on the node in Relate or loaded from sidecar).
     pub aliases: Vec<String>,
 }
 
@@ -108,6 +103,17 @@ pub struct Match {
     pub via_alias: Option<String>,
     /// Edit distance for fuzzy matches.
     pub distance: Option<usize>,
+}
+
+/// Audit trail of how a CLI / MCP input was resolved to a canonical name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolutionRecord {
+    pub input: String,
+    pub canonical: String,
+    pub kind: Kind,
+    pub tier: Tier,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via_alias: Option<String>,
 }
 
 /// Levenshtein edit distance over chars.
@@ -173,15 +179,13 @@ fn levenshtein_bounded(a: &[char], b: &[char], max_dist: usize) -> Option<usize>
 }
 
 /// The fuzzy threshold: a small number of edits, growing with
-/// the query length (roughly one edit per three characters,
-/// at least one, at most three).
+/// the query length (at least 1, at most 3).
 pub fn fuzzy_threshold(query_len: usize) -> usize {
     (query_len / 3).clamp(1, 3)
 }
 
 /// The best tier at which `query` hits one name (canonical or
-/// alias), or None. `via` is the alias when the hit came
-/// through one.
+/// alias), or None.
 fn best_hit(
     query_l: &str,
     query_chars: &[char],
@@ -221,7 +225,6 @@ fn best_hit(
         best = Some((d, None));
     }
     for (orig, a_l) in aliases.iter().zip(&aliases_l) {
-        // An alias only beats the current best if strictly closer.
         let limit = match best {
             Some((0, _)) => break,
             Some((bd, _)) => bd - 1,
@@ -272,8 +275,9 @@ pub fn resolve(query: &str, candidates: &[Candidate]) -> Vec<Match> {
     out
 }
 
-/// The `n` nearest candidates by raw edit distance, ignoring
-/// the fuzzy threshold — for "no match; closest:" messages.
+/// The `n` nearest candidates by raw edit distance (against canonical
+/// names and aliases), ignoring the fuzzy threshold. Pass an in-kind
+/// slice when suggesting replacements for a missed drug or gene.
 pub fn closest(query: &str, candidates: &[Candidate], n: usize) -> Vec<Match> {
     let q = query.trim().to_lowercase();
     let q_chars: Vec<char> = q.chars().collect();
@@ -307,6 +311,7 @@ pub fn closest(query: &str, candidates: &[Candidate], n: usize) -> Vec<Match> {
         a.distance
             .unwrap_or(usize::MAX)
             .cmp(&b.distance.unwrap_or(usize::MAX))
+            .then(a.via_alias.is_some().cmp(&b.via_alias.is_some()))
             .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then(a.kind.cmp(&b.kind))
     });
@@ -314,21 +319,30 @@ pub fn closest(query: &str, candidates: &[Candidate], n: usize) -> Vec<Match> {
     scored
 }
 
-/// The outcome of resolving one input against one expected
-/// kind, the decision `check` / `influence` act on.
+/// The outcome of resolving one input against one expected kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UniqueResolution {
     /// An exact canonical hit: proceed silently.
     Exact(Match),
-    /// One clear non-exact winner: proceed, with a note.
+    /// A unique exact alias hit (trade name or previous symbol):
+    /// proceed and record the resolution explicitly.
     Resolved(Match),
-    /// Several candidates tie at the best tier: run nothing.
+    /// Several candidates matched at the best tier (e.g. multiple
+    /// drugs share a trade name or fragment): run nothing.
     Ambiguous(Vec<Match>),
+    /// No exact or exact-alias match; only weaker prefix, substring,
+    /// or fuzzy near-matches exist. Never silently substitute — show
+    /// suggestions and exit non-zero.
+    Suggested(Vec<Match>),
     /// Nothing in this kind is even fuzzily close.
     NoMatch,
 }
 
 /// Resolve `query` against only the candidates of `kind`.
+///
+/// Safety invariant: ONLY [`Tier::Exact`] and unique [`Tier::AliasExact`]
+/// auto-resolve. Prefix, substring, and fuzzy hits NEVER silently swap
+/// in a different drug or gene.
 pub fn resolve_unique(query: &str, candidates: &[Candidate], kind: Kind) -> UniqueResolution {
     let in_kind: Vec<Candidate> = candidates
         .iter()
@@ -339,30 +353,138 @@ pub fn resolve_unique(query: &str, candidates: &[Candidate], kind: Kind) -> Uniq
     let Some(first) = matches.first() else {
         return UniqueResolution::NoMatch;
     };
-    if first.tier == Tier::Exact {
-        return UniqueResolution::Exact(first.clone());
-    }
-    let best_tier = first.tier;
-    let top: Vec<Match> = matches
-        .into_iter()
-        .filter(|m| m.tier == best_tier)
-        .collect();
-    if top.len() == 1 {
-        UniqueResolution::Resolved(top.into_iter().next().unwrap())
-    } else {
-        UniqueResolution::Ambiguous(top)
+    match first.tier {
+        Tier::Exact => UniqueResolution::Exact(first.clone()),
+        Tier::AliasExact => {
+            let top: Vec<Match> = matches
+                .into_iter()
+                .filter(|m| m.tier == Tier::AliasExact)
+                .collect();
+            if top.len() == 1 {
+                UniqueResolution::Resolved(top.into_iter().next().unwrap())
+            } else {
+                UniqueResolution::Ambiguous(top)
+            }
+        }
+        best_tier => {
+            // Never silently substitute on Prefix, Substring, or Fuzzy!
+            // If multiple candidates share a Prefix/Substring tier (like "TINIB"),
+            // report Ambiguous; otherwise return Suggested so the CLI says
+            // "no exact match; did you mean ...?" and exits non-zero.
+            let top: Vec<Match> = matches
+                .iter()
+                .filter(|m| m.tier == best_tier)
+                .take(10)
+                .cloned()
+                .collect();
+            if (best_tier == Tier::Prefix || best_tier == Tier::Substring) && top.len() > 1 {
+                UniqueResolution::Ambiguous(top)
+            } else {
+                let mut suggestions: Vec<Match> = matches.into_iter().take(5).collect();
+                // Deduplicate in case of duplicate names across ChEMBL ids.
+                suggestions.dedup_by(|a, b| a.name == b.name && a.kind == b.kind && a.id == b.id);
+                UniqueResolution::Suggested(suggestions)
+            }
+        }
     }
 }
 
+/// Query Relate's built-in Lucene fulltext index (`entity_names`)
+/// directly for fast candidate retrieval over `symbol`, `name`, and
+/// `aliases` without scanning every node in the store.
+pub fn fulltext_query(
+    conn: &mut Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(Candidate, f64)>> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Escape Lucene special syntax characters so arbitrary drug/gene
+    // punctuation (hyphens, parens, brackets) never throws a parse error.
+    let escaped: String = q
+        .chars()
+        .map(|c| {
+            if matches!(
+                c,
+                '+' | '-'
+                    | '!'
+                    | '('
+                    | ')'
+                    | '{'
+                    | '}'
+                    | '['
+                    | ']'
+                    | '^'
+                    | '"'
+                    | '~'
+                    | '*'
+                    | '?'
+                    | ':'
+                    | '\\'
+                    | '/'
+            ) {
+                format!("\\{c}")
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    let res = conn.query_with_params(
+        "CALL db.index.fulltext.queryNodes('entity_names', $q, {limit: $lim}) \
+         YIELD node, score \
+         RETURN labels(node) AS lbls, coalesce(node.symbol, node.name) AS name, \
+                node.id AS id, node.aliases AS aliases, score",
+        params(vec![
+            ("q", str_value(&escaped)),
+            ("lim", relate::Value::Int(limit as i64)),
+        ]),
+    )?;
+    let mut out = Vec::new();
+    for row in rows_as_maps(&res) {
+        let lbls = value_as_string_list(&row["lbls"]);
+        let kind = if lbls.iter().any(|l| l == "Drug") {
+            Kind::Drug
+        } else if lbls.iter().any(|l| l == "Gene") {
+            Kind::Gene
+        } else if lbls.iter().any(|l| l == "Disease") {
+            Kind::Disease
+        } else {
+            continue;
+        };
+        let Some(name) = value_as_str(&row["name"]).map(str::to_string) else {
+            continue;
+        };
+        let id = value_as_str(&row["id"]).map(str::to_string);
+        let aliases = value_as_string_list(&row["aliases"]);
+        let score = match row.get("score") {
+            Some(relate::Value::Float(f)) => *f,
+            Some(relate::Value::Int(i)) => *i as f64,
+            _ => 0.0,
+        };
+        out.push((
+            Candidate {
+                name,
+                kind,
+                id,
+                aliases,
+            },
+            score,
+        ));
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------
-// The aliases sidecar
+// The aliases sidecar (used at `load` time to embed aliases into Relate,
+// and as an optional fallback for legacy stores without node aliases)
 // ---------------------------------------------------------------------
 
 /// File name of the sidecar inside the data directory.
 pub const ALIASES_FILENAME: &str = "opentargets_aliases.json";
 
-/// Where the sidecar lives for a given edge file: the same
-/// directory (the data directory), like the tissue sidecar.
+/// Where the sidecar lives for a given edge file: the same directory.
 pub fn aliases_path(edges_path: &Path) -> PathBuf {
     let dir = edges_path.parent().filter(|p| !p.as_os_str().is_empty());
     match dir {
@@ -418,22 +540,15 @@ pub struct Aliases {
 
 impl Aliases {
     /// Parse the sidecar's JSON bytes. Drops cross-entity canonical
-    /// name collisions (e.g., another drug's canonical name appearing
-    /// in a drug's synonym list, or another gene's canonical HGNC
-    /// symbol appearing in a gene's alias list) so querying one real
-    /// drug or gene can never silently alias to a different one.
+    /// name collisions (another drug's canonical name appearing in a
+    /// drug's synonym list, or another gene's canonical HGNC symbol
+    /// appearing in a gene's alias list).
     pub fn from_json(bytes: &[u8]) -> Result<Aliases> {
         let file: AliasFile = serde_json::from_slice(bytes)?;
-        let canonical_drugs: HashSet<String> = file
-            .drugs
-            .iter()
-            .map(|d| d.name.to_lowercase())
-            .collect();
-        let canonical_genes: HashSet<String> = file
-            .genes
-            .iter()
-            .map(|g| g.symbol.to_uppercase())
-            .collect();
+        let canonical_drugs: HashSet<String> =
+            file.drugs.iter().map(|d| d.name.to_lowercase()).collect();
+        let canonical_genes: HashSet<String> =
+            file.genes.iter().map(|g| g.symbol.to_uppercase()).collect();
 
         let mut out = Aliases::default();
         for d in file.drugs {
@@ -484,7 +599,7 @@ impl Aliases {
         }
     }
 
-    fn aliases_for(&self, kind: Kind, name: &str, id: Option<&str>) -> Vec<String> {
+    pub fn aliases_for(&self, kind: Kind, name: &str, id: Option<&str>) -> Vec<String> {
         let raw: &[String] = match kind {
             Kind::Drug => id
                 .and_then(|i| self.drugs_by_id.get(i))
@@ -500,8 +615,6 @@ impl Aliases {
                 .map(Vec::as_slice)
                 .unwrap_or(&[]),
         };
-        // An alias that merely restates the canonical name is
-        // not an alias.
         raw.iter()
             .filter(|a| !a.eq_ignore_ascii_case(name))
             .cloned()
@@ -512,9 +625,7 @@ impl Aliases {
         self.gene_id_by_symbol.get(&symbol.to_uppercase()).cloned()
     }
 
-    /// Aliases for one gene symbol, canonical-name hits
-    /// removed (for callers building gene candidates without
-    /// a store).
+    /// Aliases for one gene symbol, canonical-name hits removed.
     pub fn gene_aliases(&self, symbol: &str) -> Vec<String> {
         self.aliases_for(Kind::Gene, symbol, None)
     }
@@ -525,9 +636,7 @@ impl Aliases {
     }
 }
 
-/// Load the aliases sidecar next to the edge file. Ok(None)
-/// when it is simply not there (store-only resolution); an
-/// error only when it exists but does not parse.
+/// Load the aliases sidecar next to the edge file. Ok(None) when absent.
 pub fn load_aliases(edges_path: &Path) -> Result<Option<Aliases>> {
     let path = aliases_path(edges_path);
     if !path.is_file() {
@@ -538,69 +647,68 @@ pub fn load_aliases(edges_path: &Path) -> Result<Option<Aliases>> {
 }
 
 // ---------------------------------------------------------------------
-// Candidate set from the store
+// Candidate set from the Relate store (reads embedded node aliases first!)
 // ---------------------------------------------------------------------
 
-/// Every Drug name, Gene symbol and Disease name in the
-/// store, enriched with sidecar aliases when available. This
-/// is the candidate set [`resolve`] searches.
+/// Every Drug name, Gene symbol and Disease name in the Relate store.
+/// Reads `aliases` (and Gene `id`) directly from node properties inside
+/// Relate; falls back to the optional `aliases` sidecar only for nodes
+/// that have no embedded aliases in the store.
 pub fn candidates_from_store(
     conn: &mut Connection,
     aliases: Option<&Aliases>,
 ) -> Result<Vec<Candidate>> {
     let mut out: Vec<Candidate> = Vec::new();
-    let push_rows = |conn: &mut Connection,
-                         cypher: &str,
-                         kind: Kind,
-                         with_id: bool,
-                         out: &mut Vec<Candidate>|
-     -> Result<()> {
-        let res = conn.query(cypher)?;
-        for row in rows_as_maps(&res) {
-            let Some(name) = value_as_str(&row["name"]).map(str::to_string) else {
-                continue;
-            };
-            let mut id = if with_id {
-                value_as_str(&row["id"]).map(str::to_string)
-            } else {
-                None
-            };
-            if kind == Kind::Gene && id.is_none() {
-                if let Some(a) = aliases {
-                    id = a.gene_id(&name);
+    let push_rows =
+        |conn: &mut Connection, cypher: &str, kind: Kind, out: &mut Vec<Candidate>| -> Result<()> {
+            let res = conn.query(cypher)?;
+            for row in rows_as_maps(&res) {
+                let Some(name) = value_as_str(&row["name"]).map(str::to_string) else {
+                    continue;
+                };
+                let mut id = row.get("id").and_then(value_as_str).map(str::to_string);
+                if kind == Kind::Gene && id.is_none() {
+                    if let Some(a) = aliases {
+                        id = a.gene_id(&name);
+                    }
                 }
+                let mut alias_list: Vec<String> = row
+                    .get("aliases")
+                    .map(value_as_string_list)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case(&name))
+                    .collect();
+                if alias_list.is_empty() {
+                    if let Some(a) = aliases {
+                        alias_list = a.aliases_for(kind, &name, id.as_deref());
+                    }
+                }
+                out.push(Candidate {
+                    name,
+                    kind,
+                    id,
+                    aliases: alias_list,
+                });
             }
-            let alias_list = aliases
-                .map(|a| a.aliases_for(kind, &name, id.as_deref()))
-                .unwrap_or_default();
-            out.push(Candidate {
-                name,
-                kind,
-                id,
-                aliases: alias_list,
-            });
-        }
-        Ok(())
-    };
+            Ok(())
+        };
     push_rows(
         conn,
-        "MATCH (d:Drug) RETURN d.name AS name, d.id AS id",
+        "MATCH (d:Drug) RETURN d.name AS name, d.id AS id, d.aliases AS aliases",
         Kind::Drug,
-        true,
         &mut out,
     )?;
     push_rows(
         conn,
-        "MATCH (g:Gene) RETURN g.symbol AS name",
+        "MATCH (g:Gene) RETURN g.symbol AS name, g.id AS id, g.aliases AS aliases",
         Kind::Gene,
-        false,
         &mut out,
     )?;
     push_rows(
         conn,
-        "MATCH (x:Disease) RETURN x.name AS name, x.id AS id",
+        "MATCH (x:Disease) RETURN x.name AS name, x.id AS id, x.aliases AS aliases",
         Kind::Disease,
-        true,
         &mut out,
     )?;
     Ok(out)
@@ -651,10 +759,11 @@ mod tests {
     }
 
     #[test]
-    fn unique_resolution_decisions() {
+    fn unique_resolution_never_silently_swaps_on_fuzzy_or_substring() {
         let cands = vec![
             cand("DUPILUMAB", Kind::Drug, &["Dupixent"]),
-            cand("AFATINIB", Kind::Drug, &[]),
+            cand("OXYBUTYNIN", Kind::Drug, &[]),
+            cand("MIIP", Kind::Gene, &["IGFBP2-binding protein"]),
             cand("STAT6", Kind::Gene, &[]),
         ];
         assert!(matches!(
@@ -663,7 +772,20 @@ mod tests {
         ));
         match resolve_unique("Dupixent", &cands, Kind::Drug) {
             UniqueResolution::Resolved(m) => assert_eq!(m.name, "DUPILUMAB"),
-            other => panic!("expected Resolved, got {other:?}"),
+            other => panic!("expected Resolved on exact alias, got {other:?}"),
+        }
+        // Substring on descriptive alias MUST NOT auto-resolve IGFBP2 -> MIIP!
+        assert!(
+            matches!(
+                resolve_unique("IGFBP2", &cands, Kind::Gene),
+                UniqueResolution::Suggested(_) | UniqueResolution::NoMatch
+            ),
+            "substring hit on descriptive alias must never auto-proceed"
+        );
+        // Fuzzy typo MUST NOT auto-proceed either — suggests DUPILUMAB instead.
+        match resolve_unique("DUPILUMABB", &cands, Kind::Drug) {
+            UniqueResolution::Suggested(ms) => assert_eq!(ms[0].name, "DUPILUMAB"),
+            other => panic!("expected Suggested on typo, got {other:?}"),
         }
         assert_eq!(
             resolve_unique("STAT6", &cands, Kind::Drug),
@@ -688,7 +810,9 @@ mod tests {
         let simva_aliases = aliases.aliases_for(Kind::Drug, "SIMVASTATIN", Some("CHEMBL1064"));
         assert!(simva_aliases.contains(&"Zocor".to_string()));
         assert!(
-            !simva_aliases.iter().any(|a| a.eq_ignore_ascii_case("atorvastatin")),
+            !simva_aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case("atorvastatin")),
             "another drug's canonical name must not remain as an alias: {simva_aliases:?}"
         );
         let egfr_aliases = aliases.gene_aliases("EGFR");

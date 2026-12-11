@@ -1,12 +1,15 @@
-//! Drug safety warnings sidecar: FDA Black Box Warnings and
-//! market withdrawals from Open Targets `drug_warning`, filed
-//! beside the edge list as `opentargets_drug_warnings.json`
-//! (keyed by ChEMBL id).
+//! Drug safety warnings: FDA Black Box Warnings and market
+//! withdrawals from Open Targets `drug_warning`.
 //!
-//! Surfacing regulatory withdrawals and black-box warnings
-//! alongside graph predictions ensures that a high-ranking
-//! pathway hit on a withdrawn or severely toxic drug is never
-//! presented without its safety context.
+//! Warnings are loaded into the Relate graph as
+//! `(:Drug)-[:HAS_WARNING]->(:Warning)` nodes and can also be
+//! loaded directly from `data/opentargets_drug_warnings.json`.
+//!
+//! Regulatory badges are qualified by geographic scope: bare
+//! `WITHDRAWN` is reserved for worldwide withdrawals (or >= 5
+//! countries), while regional withdrawals state their scope
+//! explicitly (e.g. `WITHDRAWN (Bangladesh, Malaysia)` for
+//! Codeine's 1985 regional notices).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -62,6 +65,14 @@ impl DrugWarning {
             .is_some_and(|t| t.eq_ignore_ascii_case("Black Box Warning"))
     }
 
+    pub fn is_worldwide_withdrawal(&self) -> bool {
+        self.is_withdrawn()
+            && self
+                .country
+                .as_deref()
+                .is_some_and(|c| c.to_ascii_lowercase().contains("worldwide"))
+    }
+
     /// Compact human-readable line summarizing this warning.
     pub fn format_short(&self) -> String {
         let kind = self.warning_type.as_deref().unwrap_or("Warning");
@@ -91,6 +102,89 @@ impl DrugWarning {
     }
 }
 
+/// Deduplicate near-identical Open Targets warning entries by
+/// `(warning_type, year, country)`, collecting distinct toxicity
+/// classes and preferring the shortest clear non-empty description
+/// (so drugs like Cerivastatin with 7 near-duplicate 2001 Worldwide
+/// rows collapse cleanly).
+pub fn deduplicate_warnings(raw: &[DrugWarning]) -> Vec<DrugWarning> {
+    type Key = (String, Option<i64>, String);
+    let mut grouped: BTreeMap<Key, Vec<&DrugWarning>> = BTreeMap::new();
+    for w in raw {
+        let key = (
+            w.warning_type
+                .clone()
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+            w.year,
+            w.country.clone().unwrap_or_default().to_ascii_lowercase(),
+        );
+        grouped.entry(key).or_default().push(w);
+    }
+
+    let mut out = Vec::with_capacity(grouped.len());
+    for (_, group) in grouped {
+        let first = group[0];
+        let mut tox_classes: BTreeSet<String> = BTreeSet::new();
+        let mut best_desc: Option<String> = None;
+        let mut best_efo_term: Option<String> = None;
+        let mut best_efo_id: Option<String> = None;
+        let mut refs: Vec<WarningReference> = Vec::new();
+        for w in &group {
+            if let Some(tc) = w.toxicity_class.as_deref().filter(|s| !s.is_empty()) {
+                tox_classes.insert(tc.to_string());
+            }
+            if let Some(d) = w.description.as_deref().filter(|s| !s.is_empty()) {
+                if best_desc.as_ref().is_none_or(|cur| d.len() < cur.len()) {
+                    best_desc = Some(d.to_string());
+                }
+            }
+            if best_efo_term.is_none() {
+                best_efo_term = w.efo_term.clone();
+                best_efo_id = w.efo_id.clone();
+            }
+            for r in &w.references {
+                if !refs.contains(r) {
+                    refs.push(r.clone());
+                }
+            }
+        }
+        let toxicity_class = if tox_classes.is_empty() {
+            None
+        } else {
+            Some(tox_classes.into_iter().collect::<Vec<_>>().join(", "))
+        };
+        out.push(DrugWarning {
+            warning_type: first.warning_type.clone(),
+            description: best_desc,
+            toxicity_class,
+            country: first.country.clone(),
+            efo_term: best_efo_term,
+            efo_id: best_efo_id,
+            year: first.year,
+            references: refs,
+        });
+    }
+    // Worldwide withdrawals first, then regional withdrawals, then Black Box Warnings.
+    out.sort_by_key(|w| {
+        let rank = if w.is_worldwide_withdrawal() {
+            0u8
+        } else if w.is_withdrawn() {
+            1u8
+        } else if w.is_black_box() {
+            2u8
+        } else {
+            3u8
+        };
+        (
+            rank,
+            w.year.unwrap_or(i64::MAX),
+            w.country.clone().unwrap_or_default(),
+        )
+    });
+    out
+}
+
 /// ChEMBL id -> warnings map loaded from the warnings sidecar.
 #[derive(Debug, Clone, Default)]
 pub struct WarningsMap {
@@ -98,9 +192,14 @@ pub struct WarningsMap {
 }
 
 impl WarningsMap {
-    /// Parse `opentargets_drug_warnings.json` bytes.
+    /// Parse `opentargets_drug_warnings.json` bytes, deduplicating
+    /// redundant warning rows per drug.
     pub fn from_json(bytes: &[u8]) -> Result<WarningsMap> {
-        let by_chembl: BTreeMap<String, Vec<DrugWarning>> = serde_json::from_slice(bytes)?;
+        let raw: BTreeMap<String, Vec<DrugWarning>> = serde_json::from_slice(bytes)?;
+        let by_chembl = raw
+            .into_iter()
+            .map(|(k, ws)| (k, deduplicate_warnings(&ws)))
+            .collect();
         Ok(WarningsMap { by_chembl })
     }
 
@@ -117,6 +216,10 @@ impl WarningsMap {
         self.by_chembl.values().map(Vec::len).sum()
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Vec<DrugWarning>)> {
+        self.by_chembl.iter()
+    }
+
     /// Warnings filed under one ChEMBL id.
     pub fn warnings_for_id(&self, chembl_id: &str) -> &[DrugWarning] {
         self.by_chembl
@@ -127,15 +230,11 @@ impl WarningsMap {
 
     /// Deduplicated warnings across one or more ChEMBL ids for a drug.
     pub fn warnings_for_ids(&self, chembl_ids: &[String]) -> Vec<DrugWarning> {
-        let mut out = Vec::new();
+        let mut all = Vec::new();
         for id in chembl_ids {
-            for w in self.warnings_for_id(id) {
-                if !out.contains(w) {
-                    out.push(w.clone());
-                }
-            }
+            all.extend_from_slice(self.warnings_for_id(id));
         }
-        out
+        deduplicate_warnings(&all)
     }
 
     /// Map canonical drug names -> warnings using a store's
@@ -154,34 +253,65 @@ impl WarningsMap {
         out
     }
 
-    /// Short uppercase severity badge for a slice of warnings, e.g.
-    /// `"WITHDRAWN"`, `"BLACK BOX WARNING"`, or `"WITHDRAWN; BLACK BOX WARNING"`.
+    /// Qualified uppercase severity badge for a slice of warnings:
+    /// - Worldwide withdrawal (or >= 5 countries): `"WITHDRAWN"`
+    /// - Regional withdrawal (1–2 countries): `"WITHDRAWN (Country1, Country2)"`
+    /// - Regional withdrawal (3–4 countries): `"WITHDRAWN IN N COUNTRIES"`
+    /// - Black box warning: `"BLACK BOX WARNING"`
     pub fn severity_badge(warnings: &[DrugWarning]) -> Option<String> {
         if warnings.is_empty() {
             return None;
         }
-        let mut flags: BTreeSet<&'static str> = BTreeSet::new();
+        let mut worldwide = false;
+        let mut countries: BTreeSet<String> = BTreeSet::new();
+        let mut has_withdrawn = false;
+        let mut has_black_box = false;
+        let mut has_other = false;
+
         for w in warnings {
             if w.is_withdrawn() {
-                flags.insert("WITHDRAWN");
+                has_withdrawn = true;
+                if w.is_worldwide_withdrawal() {
+                    worldwide = true;
+                } else if let Some(c) = w.country.as_deref().filter(|s| !s.is_empty()) {
+                    for part in c.split(&[';', ','][..]) {
+                        let p = part.trim();
+                        if !p.is_empty() {
+                            countries.insert(p.to_string());
+                        }
+                    }
+                }
             } else if w.is_black_box() {
-                flags.insert("BLACK BOX WARNING");
+                has_black_box = true;
             } else {
-                flags.insert("WARNING");
+                has_other = true;
             }
         }
-        // Always put WITHDRAWN first if present.
-        let mut ordered = Vec::new();
-        if flags.remove("WITHDRAWN") {
-            ordered.push("WITHDRAWN");
+
+        let mut ordered: Vec<String> = Vec::new();
+        if has_withdrawn {
+            if worldwide || countries.len() >= 5 {
+                ordered.push("WITHDRAWN".to_string());
+            } else if countries.is_empty() {
+                ordered.push("WITHDRAWN (unspecified region)".to_string());
+            } else if countries.len() <= 2 {
+                let list: Vec<String> = countries.into_iter().collect();
+                ordered.push(format!("WITHDRAWN ({})", list.join(", ")));
+            } else {
+                ordered.push(format!("WITHDRAWN IN {} COUNTRIES", countries.len()));
+            }
         }
-        if flags.remove("BLACK BOX WARNING") {
-            ordered.push("BLACK BOX WARNING");
+        if has_black_box {
+            ordered.push("BLACK BOX WARNING".to_string());
         }
-        for rest in flags {
-            ordered.push(rest);
+        if has_other && ordered.is_empty() {
+            ordered.push("WARNING".to_string());
         }
-        Some(ordered.join("; "))
+        if ordered.is_empty() {
+            None
+        } else {
+            Some(ordered.join("; "))
+        }
     }
 }
 
@@ -211,31 +341,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_warnings_and_badges() {
+    fn qualifies_regional_vs_worldwide_withdrawals_and_dedups() {
         let json = br#"{
-            "CHEMBL4650319": [
-                {"warningType": "Withdrawn", "country": "United States", "year": 2023, "description": "lack of efficacy"}
+            "CHEMBL1477": [
+                {"warningType": "Withdrawn", "country": "Worldwide", "year": 2001, "toxicityClass": "musculoskeletal toxicity", "description": "rhabdomyolysis"},
+                {"warningType": "Withdrawn", "country": "Worldwide", "year": 2001, "toxicityClass": "nephrotoxicity", "description": "Severe muscle damage and kidney failure"}
             ],
-            "CHEMBL1005": [
+            "CHEMBL485": [
+                {"warningType": "Withdrawn", "country": "Malaysia", "year": 1985},
+                {"warningType": "Withdrawn", "country": "Bangladesh", "year": 1985},
                 {"warningType": "Black Box Warning", "toxicityClass": "misuse", "country": "United States"}
             ]
         }"#;
         let map = WarningsMap::from_json(json).expect("parse");
-        assert_eq!(map.drug_count(), 2);
-        assert_eq!(map.warning_count(), 2);
-        let mobo = map.warnings_for_id("CHEMBL4650319");
-        assert_eq!(mobo.len(), 1);
-        assert!(mobo[0].is_withdrawn());
+        let ceriv = map.warnings_for_id("CHEMBL1477");
         assert_eq!(
-            WarningsMap::severity_badge(mobo).as_deref(),
+            ceriv.len(),
+            1,
+            "same (type, year, country) collapses into one entry"
+        );
+        assert_eq!(
+            WarningsMap::severity_badge(ceriv).as_deref(),
             Some("WITHDRAWN")
         );
-        assert!(mobo[0].format_short().contains("2023"));
-        let bb = map.warnings_for_id("CHEMBL1005");
-        assert!(bb[0].is_black_box());
+        assert!(ceriv[0]
+            .toxicity_class
+            .as_deref()
+            .unwrap()
+            .contains("musculoskeletal toxicity"));
+        assert!(ceriv[0]
+            .toxicity_class
+            .as_deref()
+            .unwrap()
+            .contains("nephrotoxicity"));
+
+        let codeine = map.warnings_for_id("CHEMBL485");
         assert_eq!(
-            WarningsMap::severity_badge(bb).as_deref(),
-            Some("BLACK BOX WARNING")
+            WarningsMap::severity_badge(codeine).as_deref(),
+            Some("WITHDRAWN (Bangladesh, Malaysia); BLACK BOX WARNING")
         );
     }
 }

@@ -30,7 +30,10 @@ fn main() -> Result<(), BoxErr> {
             "median",
         ],
     );
-    let reader = builder.with_projection(mask).with_batch_size(65_536).build()?;
+    let reader = builder
+        .with_projection(mask)
+        .with_batch_size(65_536)
+        .build()?;
     let (mut dice, mut dice_med, mut dice_tissue, mut dice_cell, mut dice_both) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
     for batch in reader {
@@ -54,7 +57,11 @@ fn main() -> Result<(), BoxErr> {
             if ds.is_null(i) || ds.value(i) != "DICE" {
                 continue;
             }
-            if dt.is_null(i) || dt.value(i) != "bulk rna-seq" || un.is_null(i) || un.value(i) != "TPM" {
+            if dt.is_null(i)
+                || dt.value(i) != "bulk rna-seq"
+                || un.is_null(i)
+                || un.value(i) != "TPM"
+            {
                 continue;
             }
             dice += 1;

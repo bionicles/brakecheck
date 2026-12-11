@@ -31,9 +31,19 @@ fn main() -> Result<(), BoxErr> {
     let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&path)?)?;
     let mask = parquet::arrow::ProjectionMask::columns(
         builder.parquet_schema(),
-        vec!["datasourceId", "datatypeId", "unit", "targetId", "tissueBiosampleFromSource", "median"],
+        vec![
+            "datasourceId",
+            "datatypeId",
+            "unit",
+            "targetId",
+            "tissueBiosampleFromSource",
+            "median",
+        ],
     );
-    let reader = builder.with_projection(mask).with_batch_size(65_536).build()?;
+    let reader = builder
+        .with_projection(mask)
+        .with_batch_size(65_536)
+        .build()?;
 
     let mut tally: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut total = 0usize;
@@ -62,9 +72,21 @@ fn main() -> Result<(), BoxErr> {
             .expect("median");
         for i in 0..batch.num_rows() {
             let key = (
-                if ds.is_null(i) { "<null>".into() } else { ds.value(i).to_string() },
-                if dt.is_null(i) { "<null>".into() } else { dt.value(i).to_string() },
-                if un.is_null(i) { "<null>".into() } else { un.value(i).to_string() },
+                if ds.is_null(i) {
+                    "<null>".into()
+                } else {
+                    ds.value(i).to_string()
+                },
+                if dt.is_null(i) {
+                    "<null>".into()
+                } else {
+                    dt.value(i).to_string()
+                },
+                if un.is_null(i) {
+                    "<null>".into()
+                } else {
+                    un.value(i).to_string()
+                },
             );
             *tally.entry(key).or_default() += 1;
             if shown < 40
@@ -75,10 +97,26 @@ fn main() -> Result<(), BoxErr> {
             {
                 println!(
                     "IL4R tissue={:?} median={:?} unit={:?} ds={:?}",
-                    if ti.is_null(i) { None } else { Some(ti.value(i)) },
-                    if med.is_null(i) { None } else { Some(med.value(i)) },
-                    if un.is_null(i) { None } else { Some(un.value(i)) },
-                    if ds.is_null(i) { None } else { Some(ds.value(i)) },
+                    if ti.is_null(i) {
+                        None
+                    } else {
+                        Some(ti.value(i))
+                    },
+                    if med.is_null(i) {
+                        None
+                    } else {
+                        Some(med.value(i))
+                    },
+                    if un.is_null(i) {
+                        None
+                    } else {
+                        Some(un.value(i))
+                    },
+                    if ds.is_null(i) {
+                        None
+                    } else {
+                        Some(ds.value(i))
+                    },
                 );
                 shown += 1;
             }

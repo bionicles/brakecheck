@@ -1,4 +1,4 @@
-//! Open Targets drug links (port of drug_links.py).
+//! Open Targets Platform GraphQL client and drug-mechanism loaders.
 //!
 //! Endpoint: the Open Targets Platform GraphQL API. This API version
 //! renamed the classic `knownDrugs` field to
@@ -108,7 +108,7 @@ pub fn load_diseases(path: &std::path::Path) -> Result<DiseasesFile> {
     Ok(serde_json::from_str(&text)?)
 }
 
-/// One GraphQL call; errors in the response are fatal, as in the Python.
+/// One GraphQL call; GraphQL-level errors in the response fail fast.
 pub fn gql(query: &str, variables: Value) -> Result<Value> {
     let agent = crate::http_agent();
     let body = json!({ "query": query, "variables": variables });
@@ -121,9 +121,8 @@ pub fn gql(query: &str, variables: Value) -> Result<Value> {
     Ok(out["data"].clone())
 }
 
-/// The full pull, mirroring drug_links.py's main(): diseases first
-/// (collecting the candidate drugs), then one mechanism pull per
-/// candidate drug, ordered by drug name.
+/// Pull demo diseases (collecting candidate drugs), then fetch
+/// mechanisms of action per candidate drug ordered by drug name.
 pub fn fetch_all() -> Result<(DiseasesFile, MechanismsFile)> {
     let mut result = DiseasesFile::new();
     let mut wanted: BTreeMap<String, String> = BTreeMap::new(); // chembl id -> name

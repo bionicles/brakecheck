@@ -246,7 +246,10 @@ fn main() -> Result<(), BoxErr> {
     root.insert("genes".to_string(), Value::Array(genes));
     root.insert("diseases".to_string(), Value::Array(diseases));
     let out_path = data_dir.join("opentargets_aliases.json");
-    std::fs::write(&out_path, serde_json::to_string_pretty(&Value::Object(root))?)?;
+    std::fs::write(
+        &out_path,
+        serde_json::to_string_pretty(&Value::Object(root))?,
+    )?;
     println!(
         "wrote {} ({} bytes)",
         out_path.display(),

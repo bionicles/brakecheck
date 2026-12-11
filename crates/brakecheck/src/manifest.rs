@@ -130,7 +130,10 @@ pub fn hash_artifacts(dir: &Path, names: &[String]) -> Result<BTreeMap<String, A
         let bytes = std::fs::read(dir.join(name))?;
         out.insert(
             name.clone(),
-            ArtifactInfo { sha256: sha256_hex(&bytes), bytes: bytes.len() as u64 },
+            ArtifactInfo {
+                sha256: sha256_hex(&bytes),
+                bytes: bytes.len() as u64,
+            },
         );
     }
     Ok(out)

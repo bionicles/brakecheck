@@ -1,182 +1,106 @@
 ---
 name: brakecheck
-description: Operate the BrakeCheck CLI (brakecheck-cli) — check a drug mechanism claim against a signed gene network held in Relate, Neo4j's embedded database, inspect FDA drug safety warnings, resolve trade names/aliases with `find`, and map every gene and drug that can influence a readout with `influence`. Use when asked to verify how a drug's target reaches a readout, what pushes back on that path, whether a stated mechanism is supported by the published wiring, or what could move a given gene up or down.
+description: Operate BrakeCheck via CLI (`brakecheck-cli`) or stdio MCP server (`brakecheck-cli mcp`) over an embedded Relate graph database (Neo4j). Check drug mechanism paths, inhibitory brakes, bounded short feedback loops, mechanism claim write-back & graph-memory recall (`claims`), qualitative sign propagation & edge-deletion sensitivity, qualified FDA drug safety warnings, Lucene fulltext / alias lookup (`find`), and ranked tissue-filtered upstream drug discovery (`influence`).
 ---
 
-# BrakeCheck CLI
+# BrakeCheck (CLI + MCP)
 
 ## What it is
 
-BrakeCheck loads a signed gene network (70,389 directed `ACTIVATES` / `INHIBITS`
-edges over 7,093 human genes and protein complexes from OmniPath, each edge
-carrying its paper) into Relate, the embedded graph database from Neo4j, and
-attaches the full Open Targets drug layer (7,464 drugs, 1,074 approved diseases,
-19,290 `TARGETS` edges, 6,803 `USED_FOR` edges) plus sidecars for FDA drug
-warnings (Black Box Warnings & market withdrawals), GTEx tissue expression,
-and aliases/trade names. On top of that indexed graph it answers four kinds of
-question:
+BrakeCheck embeds **Relate** (Neo4j's embeddable graph database) in-process over
+a single 6.0 MB persistent directory store (`store/`) containing **361,434
+relationships** across 7 entity layers:
 
-1. **Lookup (`find`)** — resolve trade names, previous gene symbols, or typos
-   to canonical store names.
-2. **Path & pushback (`check`)** — how does a drug's target reach a readout
-   (including direct 0-hop targeting and multi-target shortest path), what
-   inhibits or feeds back on that path, and what FDA safety warnings apply?
-3. **Claim check (`check --through <GENE>`)** — does the published wiring agree
-   with a stated mechanism, with verdicts persisted back into Relate as
-   `(:Claim)` nodes linked to `(:Drug)` and evidence `(:Paper)` nodes?
-4. **Influence (`influence`)** — the inverse problem: which genes and drugs can
-   reach a given readout at all, and with what net sign and tissue support?
+- **7,728** `Gene` nodes (7,093 in OmniPath + 635 out-of-network drug targets)
+- **70,389** literature-backed signed edges (`63,747 ACTIVATES`, `6,642 INHIBITS`),
+  each with verified PubMed IDs and OmniPath `source_count`
+- **7,464** `Drug` nodes (`19,290 TARGETS` edges) and **1,074** `Disease` nodes
+  (`6,803` approved `USED_FOR` edges) from Open Targets 26.12
+- **911** deduplicated FDA Black Box & market-withdrawal `Warning` nodes (`HAS_WARNING`)
+- **51** GTEx `Tissue` nodes (`264,041 EXPRESSED_IN` edges, including subunit-intersection
+  expression for 406 OmniPath protein complexes)
+- **149,357** cleaned aliases embedded on `Drug`/`Gene`/`Disease` nodes and indexed by
+  Relate's Lucene `FULLTEXT` index (`entity_names`)
+- Persistent `(:Claim)` + `(:Paper)` graph memory written transactionally and recalled
+  across sessions
 
 Every output is a prediction from the published graph, not a clinical claim.
 
-## Install and setup
+## Preferred Agent Interface: MCP Server
 
-Requires Rust 1.99+ (`rustup update stable`).
+BrakeCheck ships a zero-dependency stdio JSON-RPC 2.0 MCP server that keeps one
+Relate connection open and caches the signaling graph in memory:
 
 ```bash
-git clone https://github.com/bionicles/brakecheck
-cd brakecheck
-cargo install --path crates/brakecheck-cli   # puts brakecheck-cli in ~/.cargo/bin
+brakecheck-cli --store /path/to/brakecheck/store mcp
+# Or read-only (disables claim writes & mutating Cypher):
+brakecheck-cli --store /path/to/brakecheck/store mcp --read-only
 ```
 
-Without installing: `cargo build --release`, then run
-`./target/release/brakecheck-cli`.
+Exposed MCP tools:
 
-Global options come before or after the subcommand; defaults point at the
-shipped files (including the indexed full-layer `store/`), so from the repo
-root most runs need no path flags at all:
+| Tool | Purpose |
+|---|---|
+| `brakecheck_find` | Resolve trade names (`Dupixent`, `Ozempic`), previous gene symbols (`ERBB1`), or fragments via Relate fulltext + tiered resolver |
+| `brakecheck_check` | Full Q1 path, Q2 inbound/outbound brakes & bounded feedback loops (`<=3` hops), Q3 `--through` claim check + transactional write-back, prior graph-memory recall, sign propagation & sensitivity, and qualified safety warnings |
+| `brakecheck_claims` | Recall persisted `(:Claim)` verdicts, hop counts, timestamps, and `(:Paper)` PMIDs from Relate graph memory |
+| `brakecheck_influence` | Ranked upstream drug discovery for a readout (`horizon_dominant_down`, `horizon_dominant_up`, direct hits, conflict census, optional GTEx `tissue` filter) |
+| `brakecheck_query` | Execute Cypher directly against Relate (read-only by default; requires `allow_write: true` to mutate) |
+| `brakecheck_stats` | Inspect store counts, uniqueness constraints, and indexes |
 
-- `--store <DIR>` — the Relate directory store (default `store`). Read-only
-  commands (`find`, `influence`, `check --no-write`, read-only `query`) open
-  the store read-only; `check` without `--no-write` persists `Claim` + `Paper`
-  verdicts into it, and `load` rebuilds it.
-- `--edges <FILE>` — the signed edge file (default `data/edges.json`).
+## CLI Reference
 
-## Commands
+Set `--store <DIR>` or `BRAKECHECK_STORE=<DIR>` (defaults to `./store`).
 
 | Command | Purpose |
 |---|---|
-| `fetch` | Download OmniPath + Open Targets demo pulls into `data/` |
-| `load` | Build the indexed Relate store from `data/edges.json` + Open Targets drug layer |
-| `check` | Run Q1–Q3, Pearl's causal ladder, and safety warning lookup (`--json` supported) |
-| `find` | Resolve a drug, gene, or disease name, trade name, alias, or typo (`--json` supported) |
-| `query` | Run one Cypher query against the Relate store (`--cypher "..."`, `--json` supported) |
-| `influence` | Inverse walk: find every gene and drug that can reach a readout |
+| `check` | Verify a drug against a readout (`--drug`, `--readout`, `--through`, `--direction -1\|1`, `--remove-edge FROM:TO`, `--no-write`, `--json`) |
+| `claims` | Recall persisted claims from Relate (`--drug`, `--gene`, `--readout`, `--verdict`, `--json`) |
+| `find` | Look up a drug, gene, or disease (`--kind any\|drug\|gene\|disease`, `--json`) |
+| `influence` | Inverse walk + ranked drug candidates (`--readout`, `--max-hops 1..=12`, `--tissue NAME`, `--out DIR`, `--no-drugs`, `--json`) |
+| `query` | Run one Cypher query (`--cypher "..."`, `--json`) — fails cleanly if store is missing |
+| `mcp` | Start the stdio JSON-RPC 2.0 MCP server (`--read-only` optional) |
+| `load` | Rebuild the enriched Relate store (`--mechanisms`, `--diseases`, `--no-enrich`) |
+| `fetch` | Download OmniPath + Open Targets (`--out-dir`), or re-ingest offline (`--from-tsv`) |
 
-Demo invocation (Dupilumab → IL4R → STAT6 in atopic eczema):
-
-```bash
-brakecheck-cli check --drug DUPILUMAB --readout STAT6
-```
-
-## Running a claim check
+Example workflow:
 
 ```bash
-brakecheck-cli check [--drug NAME]... [--readout GENE]...
-                     [--through GENE]... [--direction -1|1]
-                     [--remove-edge FROM:TO] [--no-write] [--json]
+# 1. Check Dupilumab -> STAT6 and test two stated mechanisms (persisting verdicts in Relate)
+brakecheck-cli check --drug DUPILUMAB --readout STAT6 --through JAK1 --through GATA3 --json
+
+# 2. Recall persisted graph memory later (brand names resolve automatically)
+brakecheck-cli claims --drug Dupixent --json
+
+# 3. Ranked upstream drug discovery (JSON without writing disk folders unless --out is set)
+brakecheck-cli influence --readout STAT6 --tissue "Skin - Not Sun Exposed (Suprapubic)" --json
+
+# 4. Multi-layer Cypher query directly inside Relate
+brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene)-[:ACTIVATES]->(s:Gene {symbol:'STAT6'}) WHERE (t)-[:EXPRESSED_IN]->(:Tissue {name:'Skin - Not Sun Exposed (Suprapubic)'}) AND NOT (d)-[:HAS_WARNING]->(:Warning) RETURN DISTINCT d.name, t.symbol ORDER BY d.name LIMIT 10" --json
 ```
 
-- `--drug`, `--readout`, and `--through` are repeatable and resolve through
-  the shared name resolver (trade names like `Dupixent` or `Lipitor`, previous
-  symbols like `ERBB1`, and one-letter typos).
-- `--direction` defaults to the drug's Open Targets action sign on the Q1
-  target (`-1` for inhibitors/antagonists/inverse agonists/blockers/degraders,
-  `+1` for agonists/activators/openers/exogenous replacements), falling back
-  to `-1` when unknown. Pass `--direction -1` or `--direction 1` to override.
-- `--through GENE` tests any stated mechanism claim ("`<drug>` works through
-  `<gene>` to reach `<readout>`") and writes the verdict + evidence `(:Paper)`
-  links back into Relate unless `--no-write` is set.
-- `--remove-edge FROM:TO` tests a custom Rung 3 counterfactual edge deletion
-  (default: last hop of the Q1 path).
-- `--json` emits the complete structured `CheckReport` JSON (including safety
-  warnings, approved indications, path, brakes, claims, ladder, and disclaimer),
-  ideal for AI agents and scripts.
+## Safety & Interpretation Rules — Do Not Break These
 
-Output parts:
-
-- **SAFETY WARNING** (when present): FDA Black Box Warnings and market
-  withdrawals from `data/opentargets_drug_warnings.json` (e.g. `MOBOCERTINIB`
-  flags `[WITHDRAWN]`).
-- **CONTEXT**: the target's Open Targets action and approved disease indications.
-- **Q1, the path**: shortest signed route across all targets of the drug to the
-  readout, with sign and paper (PMID) on every hop (0 hops if direct target).
-- **Q2, the pushback**: `INHIBITS` edges touching path nodes plus feedback
-  loops among them.
-- **Q3, the claim check**: graded **supported** (within 1 hop of the shortest
-  direct route), **contradicted** (detour > direct + 1), or **no path**,
-  persisted as `(:Claim)-[:ABOUT]->(:Drug)` and
-  `(:Claim)-[:SUPPORTED_BY | :CONTRADICTED_BY]->(:Paper)`.
-- **The ladder**: Rung 2 intervention direction with signed witnesses (`->` for
-  activates, `-|` for inhibits), 1-hop horizon sensitivity check (reports
-  `AMBIGUOUS` when a longer detour disagrees), and Rung 3 edge-deletion
-  counterfactual (`UNCHANGED` / `PATH VANISHES` / `PREDICTION FLIPS` /
-  `AMBIGUITY RESOLVES`).
-
-## Running find and query
-
-```bash
-brakecheck-cli find Dupixent                # resolves trade name -> DUPILUMAB
-brakecheck-cli find Lipitor --json          # structured JSON matches
-brakecheck-cli find ERBB1 --kind gene       # previous symbol -> EGFR
-brakecheck-cli query --cypher "SHOW INDEXES"
-brakecheck-cli query --cypher "MATCH (c:Claim)-[r]->(p:Paper) RETURN c.text, type(r), p.pmid" --json
-```
-
-## Running influence
-
-```bash
-brakecheck-cli influence [--readout GENE]... [--max-hops N]
-                         [--out DIR] [--no-drugs] [--tissue NAME]
-```
-
-`--readout` defaults to `STAT6` (repeatable), `--max-hops` to `6`. The
-terminal prints per-distance counts, drug & safety-warning counts, and the
-output folder path (`influence-<READOUT>-<YYYYMMDD-HHMMSS>/`). `--no-drugs`
-writes gene routes only. `--tissue NAME` restricts the traversal to genes and
-protein complexes expressed in that tissue (subunit intersection is derived
-automatically for OmniPath complexes like `PIK3CA_PIK3R1`).
-
-Folder contents:
-
-- `report.md` — complete gene pre-image in distance order with provenance stamp.
-- `drugs.md` — Direct hits first (distance 0), safety warnings summary (with
-  `[WITHDRAWN]` / `[BLACK BOX WARNING]` inline tags), Conflicts group first
-  (drugs arguing both ways), directional groups, per-distance details, and
-  tissue-complete grouping.
-- `paths.tsv` & `paths_genes.tsv` — flat TSV tables.
-- `subgraph_paths.html`, `subgraph_drugs.html`, `subgraph_drugs.dot` —
-  self-contained inline-SVG HTML and Graphviz DOT pictures.
-- `summary.txt` — top routes in plain sentences.
-- `reproduce.sh` — version- and SHA-256-pinned reproduction script.
-- `manifest.json` — written last: tool version/commit, run settings, input
-  SHA-256 hashes, and every artifact's SHA-256 and byte size. **Verify
-  artifacts against `manifest.json` before citing numbers from a folder.**
-
-## Interpretation rules — do not break these
-
-- **Sign algebra**: a path's net sign is the product of its hop signs (two
-  inhibitions make an activation). Inverse agonists, blockers, degraders,
-  inhibitors, antagonists, and negative modulators push their target down (`-1`);
-  agonists, activators, openers, positive modulators, and exogenous gene/protein
-  replacements push their target up (`+1`). Always use `net_effect`.
-- **Both signs means undecided.** Report drugs or genes with both net signs as
-  conflicts/ambiguous — never cherry-pick one sign.
-- **Safety warnings travel with hits.** Never present a `[WITHDRAWN]` or
-  `[BLACK BOX WARNING]` drug as a clean candidate without naming its warning.
-- **Shorter and better-evidenced routes outrank long stitched ones.** Always
-  quote the ladder's 1-hop sensitivity line when a call turns ambiguous one hop
-  further out.
-- **No path means no published route in this data**, not proof of biological
-  absence.
-- **Never present an output as clinical advice.** Outputs describe the
-  published OmniPath/Open Targets graph only.
-
-## The disclaimer rule
-
-Every non-JSON run ends with one line (and every JSON response carries it in
-`disclaimer`):
-
-> These are predictions from the published graph, not clinical claims.
-
-Keep all commentary scoped to the published wiring ("in the published wiring, …").
+1. **Strict exact/alias-only resolution:** `check` and `influence` ONLY auto-resolve
+   exact canonical names and unique exact aliases (`Dupixent` → `DUPILUMAB`, `Ozempic` →
+   `SEMAGLUTIDE`, `ERBB1` → `EGFR`), recording every swap in `resolutions`. Typos or
+   missing entities (`DUPILUMABB`, `CYSTEINE`, `IGFBP2`, `NOTAGENE`) return an error with
+   in-kind suggestions — NEVER guess or silently substitute a different drug or gene.
+2. **Claim verdicts are precise:**
+   - `supported`: shortest route through conduit X is within `direct_hops + 1`.
+   - `detour`: a route through X exists, but a strictly shorter direct route exists
+     (do NOT say "disproved" — say "detour / not on the near-shortest route").
+   - `trivial_endpoint`: X is already the drug's direct target or the readout itself.
+   - `no path`: no directed signed path exists in this dataset (not proof of biological absence).
+3. **Sign algebra & horizon horizon-dominance:** Net effect is `action_sign * path_sign`
+   (two inhibitions make an activation). On dense signaling graphs, longer opposing detours
+   often exist at 3–6 hops: always cite both `shortest_hops` and `opposing_hops` (`margin`),
+   and report immediate same-hop ties (`margin == 0`) or ambiguous horizons honestly.
+4. **Safety warnings travel with hits:** Always preserve `[WITHDRAWN]`, regionally qualified
+   `[WITHDRAWN (Country1, Country2)]`, and `[BLACK BOX WARNING]` tags alongside any candidate.
+5. **Direct 0-hop hits skip sign propagation:** When a drug directly targets the readout
+   (e.g. `SEMAGLUTIDE -> GLP1R`, `CERIVASTATIN -> HMGCR`), read `direct_action_sign` (`ladder`
+   is `null`).
+6. **Disclaimer:** Prediction outputs carry the single shared line:
+   `These are predictions from the published graph, not clinical claims.`
+   Always scope commentary to the published wiring ("in the published OmniPath/Open Targets graph, …").

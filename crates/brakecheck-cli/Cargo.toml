@@ -3,7 +3,7 @@ name = "brakecheck-cli"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.99"
-description = "BrakeCheck command line: fetch, load, check, find, query, and influence over the brakecheck library"
+description = "BrakeCheck command line and MCP server: fetch, load, check, claims, find, query, influence, and mcp over the brakecheck library"
 license = "MIT"
 
 [dependencies]

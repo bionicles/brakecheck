@@ -1,18 +1,23 @@
 //! High-level library API for running a complete BrakeCheck
-//! analysis (Q1 path, Q2 pushback, Q3 claim verification with
-//! optional transactional write-back, Pearl's rungs 2 & 3, and
-//! Open Targets drug safety warnings) in one structured call.
+//! analysis (Q1 shortest signed path, Q2 inbound/outbound pushback
+//! & bounded feedback loops, Q3 mechanism claim verification +
+//! prior graph-memory recall, qualitative sign propagation &
+//! edge-deletion sensitivity, approved indications, and qualified
+//! FDA safety warnings) in one structured call.
 //!
-//! All output types implement `serde::Serialize` and
-//! `serde::Deserialize` so Rust applications, HTTP services, MCP
-//! servers, and CLI `--json` callers can consume them directly.
+//! All data can be read directly from the embedded Relate store
+//! (including the signed network via [`crate::ladder::load_graph_from_store`]
+//! and warnings via [`crate::queries::drug_warnings_from_store`]).
 
 use relate::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::ladder::{self, Adj, Counterfactual, Prediction};
-use crate::queries::{self, Brake, DrugTargetAction, PathResult, Verdict};
+use crate::queries::{
+    self, Brake, DrugTargetAction, FeedbackLoop, PathResult, StoredClaim, Verdict,
+};
 use crate::report::action_sign;
+use crate::resolve::ResolutionRecord;
 use crate::warnings::{DrugWarning, WarningsMap};
 use crate::Result;
 
@@ -29,16 +34,17 @@ pub struct CheckOptions {
     /// Q1 path target (falling back to `-1` if unknown).
     pub direction: Option<i8>,
     /// Claimed conduit gene(s) to verify in Q3 ("drug works through
-    /// `<gene>` to reach `<readout>`"). When empty, checks the first
-    /// intermediate gene on the Q1 path (if the path has >= 2 hops),
-    /// plus `"GATA3"` as the filed counterexample for DUPILUMAB / STAT6.
+    /// `<gene>` to reach `<readout>`"). When empty, no new claims are
+    /// synthesized (only prior claims recorded in Relate are recalled).
     pub through: Vec<String>,
-    /// Optional edge `(from, to)` to delete in Rung 3 counterfactual.
+    /// Optional edge `(from, to)` to delete in sensitivity analysis.
     /// Defaults to the final hop of the Q1 path when `None`.
     pub remove_edge: Option<(String, String)>,
     /// Persist Q3 verdicts back into Relate as `(:Claim)` nodes linked
-    /// to `(:Drug)` and evidence `(:Paper)` nodes.
+    /// to `(:Drug)`, `(:Gene)`, and evidence `(:Paper)` nodes.
     pub write_back: bool,
+    /// Audit trail of any alias resolutions applied to inputs.
+    pub resolutions: Vec<ResolutionRecord>,
 }
 
 impl CheckOptions {
@@ -50,6 +56,7 @@ impl CheckOptions {
             through: Vec::new(),
             remove_edge: None,
             write_back: true,
+            resolutions: Vec::new(),
         }
     }
 }
@@ -64,16 +71,20 @@ pub struct ClaimCheckReport {
     pub through_hops: Option<usize>,
     /// Whether this claim was written back to Relate:
     /// `Some(true)` = newly created, `Some(false)` = already on record,
-    /// `None` = `--no-write` / `write_back: false`.
+    /// `None` = not written (`--no-write` or trivial endpoint).
     pub written_back: Option<bool>,
 }
 
-/// Rung 2 (intervention) + horizon sensitivity + Rung 3 (counterfactual).
+/// Qualitative sign propagation + 1-hop horizon check + edge-deletion sensitivity
+/// (inspired by Pearl's intervention and counterfactual rungs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LadderReport {
     pub target: String,
     pub direction: i8,
     pub direction_inferred: bool,
+    /// True if the drug has conflicting Open Targets action signs on `target`
+    /// (e.g. both AGONIST and ANTAGONIST, like dilevalol on ADRB2).
+    pub conflicting_target_actions: bool,
     pub horizon: usize,
     pub rung2: Prediction,
     pub rung2_plus_one: Prediction,
@@ -86,20 +97,36 @@ pub struct CheckReport {
     pub drug: String,
     pub drug_ids: Vec<String>,
     pub readout: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolutions: Vec<ResolutionRecord>,
     pub indications: Vec<(String, String)>,
     pub target_actions: Vec<DrugTargetAction>,
     pub warnings: Vec<DrugWarning>,
+    pub warning_badge: Option<String>,
     pub path: PathResult,
-    pub brakes: Vec<Brake>,
+    /// Inbound `INHIBITS` edges landing directly ON path nodes (what fights the path).
     pub brakes_landing_on_path: Vec<Brake>,
-    pub feedback_loops: Vec<(String, String)>,
+    /// Outbound `INHIBITS` edges leaving path nodes toward downstream genes.
+    pub outbound_inhibits: Vec<Brake>,
+    /// All `INHIBITS` edges touching any path node (`brakes_landing_on_path` + `outbound_inhibits`).
+    pub brakes: Vec<Brake>,
+    /// Bounded short feedback cycles (`<= FEEDBACK_MAX_HOPS` return path) from
+    /// a downstream path node back to an upstream path node.
+    pub feedback_loops: Vec<FeedbackLoop>,
+    /// Newly checked claims from `--through`.
     pub claims: Vec<ClaimCheckReport>,
-    pub ladder: LadderReport,
+    /// Previously persisted claims recalled from Relate for this `(drug, readout)` pair.
+    pub prior_claims: Vec<StoredClaim>,
+    /// Direct 0-hop action sign (`-1`, `0`, `+1`) when `path.is_direct()`.
+    pub direct_action_sign: Option<i8>,
+    /// Sign propagation & edge-deletion sensitivity (`None` for 0-hop direct targets).
+    pub ladder: Option<LadderReport>,
     pub disclaimer: String,
 }
 
-/// Run the full BrakeCheck pipeline (Q1 + Q2 + Q3 + Ladder + safety
-/// warnings) for one canonical `(drug, readout)` pair.
+/// Run the full BrakeCheck pipeline (Q1 + Q2 + Q3 + prior claim recall +
+/// sign propagation & edge-deletion sensitivity + safety warnings) for one
+/// canonical `(drug, readout)` pair.
 pub fn run_check(
     conn: &mut Connection,
     adj: &Adj,
@@ -112,9 +139,19 @@ pub fn run_check(
     let drug_ids = queries::drug_ids(conn, drug)?;
     let indications = queries::drug_indications(conn, drug)?;
     let target_actions = queries::drug_target_actions(conn, drug)?;
-    let warnings = warnings_map
-        .map(|wm| wm.warnings_for_ids(&drug_ids))
-        .unwrap_or_default();
+
+    // Prefer warnings stored in Relate (`:HAS_WARNING`); fall back to
+    // sidecar WarningsMap when querying a minimal store built without warnings.
+    let mut warnings = queries::drug_warnings_from_store(conn, drug)?;
+    if warnings.is_empty() {
+        if let Some(wm) = warnings_map {
+            warnings = wm.warnings_for_ids(&drug_ids);
+        }
+    }
+    let warning_badge = WarningsMap::severity_badge(&warnings);
+
+    // Recall prior claims already in Relate BEFORE any new writes in this call.
+    let prior_claims = queries::recall_claims(conn, Some(drug), None, Some(readout), None)?;
 
     // --- Q1: shortest signed path across all targets of this drug ---
     let path = queries::q1_path(conn, drug, readout)?
@@ -123,57 +160,42 @@ pub fn run_check(
         return Err("a hop on the shortest path has no paper reference".into());
     }
 
-    // --- Q2: pushback (INHIBITS edges touching path + feedback loops) ---
-    let (brakes, feedback_loops) = queries::q2_pushback(conn, &path.hops)?;
+    // --- Q2: inbound brakes + outbound inhibits + bounded short feedback loops ---
+    let (brakes, feedback_loops) =
+        queries::q2_pushback_detailed(conn, &path.hops, queries::FEEDBACK_MAX_HOPS)?;
     let brakes_landing_on_path: Vec<Brake> = brakes
         .iter()
         .filter(|b| path.hops.contains(&b.to_gene))
         .cloned()
         .collect();
+    let outbound_inhibits: Vec<Brake> = brakes
+        .iter()
+        .filter(|b| !path.hops.contains(&b.to_gene))
+        .cloned()
+        .collect();
 
-    // --- Q3: claim check ---
-    // Determine which conduit genes to check:
-    // - Caller-specified `--through` genes, if any;
-    // - Else, for paths with >= 2 hops (at least one intermediate gene),
-    //   verify the first intermediate gene `path.hops[1]` (plus `"GATA3"`
-    //   as the filed counterexample for DUPILUMAB / STAT6);
-    // - For 0-hop (direct target) or 1-hop (direct edge) paths with no
-    //   intermediate gene and no caller `--through`, Q3 records no
-    //   intermediate conduit claims rather than crashing on self-paths.
-    let mut claims_to_check: Vec<(String, Option<Verdict>)> = Vec::new();
-    if !opts.through.is_empty() {
-        for gene in &opts.through {
-            claims_to_check.push((gene.clone(), None));
-        }
-    } else if path.hops.len() >= 3 {
-        claims_to_check.push((path.hops[1].clone(), Some(Verdict::Supported)));
-        if (drug.as_str(), readout.as_str()) == ("DUPILUMAB", "STAT6") {
-            claims_to_check.push(("GATA3".to_string(), Some(Verdict::Contradicted)));
-        }
-    }
-
+    // --- Q3: claim check (only for explicit caller-supplied `--through` genes) ---
     let mut claims = Vec::new();
-    for (through, expected_verdict) in claims_to_check {
-        let (verdict, detail) = queries::q3_claim_check(conn, drug, readout, &through)?;
-        if let Some(expected) = expected_verdict {
-            if verdict != expected {
-                return Err(format!(
-                    "claim through {through} gave {verdict}, expected {expected}"
-                )
-                .into());
-            }
-        }
-        let text = queries::claim_text(drug, readout, &through);
-        let written_back = if opts.write_back {
-            let (_t, _recorded, created) =
-                queries::record_claim(conn, drug, readout, &through, verdict)?;
+    for through in &opts.through {
+        let (verdict, detail) = queries::q3_claim_check(conn, drug, readout, through)?;
+        let text = queries::claim_text(drug, readout, through);
+        let written_back = if opts.write_back && verdict != Verdict::TrivialEndpoint {
+            let (_t, _recorded, created) = queries::record_claim_with_detail(
+                conn,
+                drug,
+                readout,
+                through,
+                verdict,
+                detail.direct_hops,
+                detail.through_hops,
+            )?;
             Some(created)
         } else {
             None
         };
         claims.push(ClaimCheckReport {
             text,
-            through,
+            through: through.clone(),
             verdict,
             direct_hops: detail.direct_hops,
             through_hops: detail.through_hops,
@@ -181,68 +203,91 @@ pub fn run_check(
         });
     }
 
-    // --- Ladder: rungs 2 and 3 on the Q1 path's actual target (`path.hops[0]`) ---
+    // --- Sign propagation & edge-deletion sensitivity (skipped for 0-hop direct targets) ---
     let target = path
         .hops
         .first()
         .cloned()
         .ok_or_else(|| format!("drug {drug} returned an empty path"))?;
 
-    let (direction, direction_inferred) = match opts.direction {
-        Some(d) => (d, false),
-        None => {
-            // Infer from the Open Targets action on this target; default to -1 if unknown.
-            let inferred = target_actions
-                .iter()
-                .find(|a| a.target == target)
-                .map(|a| action_sign(a.action.as_deref()))
-                .filter(|&s| s != 0);
-            match inferred {
-                Some(s) => (s, true),
-                None => (-1, false),
-            }
-        }
+    // Check all Open Targets action signs filed on this target (handles multi-action drugs like dilevalol).
+    let target_signs: Vec<i8> = target_actions
+        .iter()
+        .filter(|a| a.target == target)
+        .map(|a| action_sign(a.action.as_deref()))
+        .filter(|&s| s != 0)
+        .collect();
+    let has_pos = target_signs.contains(&1);
+    let has_neg = target_signs.contains(&-1);
+    let conflicting_target_actions = has_pos && has_neg;
+    let inferred_sign = match (has_pos, has_neg) {
+        (true, false) => Some(1),
+        (false, true) => Some(-1),
+        _ => None,
     };
 
-    let horizon = path.hop_count() + queries::SLACK;
-    let rung2 = ladder::rung2_predict(adj, &target, direction, readout, horizon);
-    let rung2_plus_one = ladder::rung2_predict(adj, &target, direction, readout, horizon + 1);
+    let (direct_action_sign, ladder) = if path.is_direct() {
+        let ds = opts.direction.or(inferred_sign).unwrap_or(0);
+        (Some(ds), None)
+    } else {
+        let (direction, direction_inferred) = match opts.direction {
+            Some(d) => (d, false),
+            None => match inferred_sign {
+                Some(s) => (s, true),
+                None => (-1, false),
+            },
+        };
+        let horizon = path.hop_count() + queries::SLACK;
+        let rung2 = ladder::rung2_predict(adj, &target, direction, readout, horizon);
+        let rung2_plus_one = ladder::rung2_predict(adj, &target, direction, readout, horizon + 1);
 
-    let remove_pair: Option<(String, String)> = opts.remove_edge.clone().or_else(|| {
-        if path.hops.len() >= 2 {
-            Some((
-                path.hops[path.hops.len() - 2].clone(),
-                path.hops[path.hops.len() - 1].clone(),
-            ))
-        } else {
-            None
-        }
-    });
-    let rung3 = remove_pair.map(|(from, to)| {
-        ladder::rung3_counterfactual(adj, &target, direction, readout, (&from, &to), horizon)
-    });
+        let remove_pair: Option<(String, String)> = opts.remove_edge.clone().or_else(|| {
+            if path.hops.len() >= 2 {
+                Some((
+                    path.hops[path.hops.len() - 2].clone(),
+                    path.hops[path.hops.len() - 1].clone(),
+                ))
+            } else {
+                None
+            }
+        });
+        let rung3 = remove_pair.map(|(from, to)| {
+            ladder::rung3_counterfactual(adj, &target, direction, readout, (&from, &to), horizon)
+        });
+
+        (
+            None,
+            Some(LadderReport {
+                target,
+                direction,
+                direction_inferred,
+                conflicting_target_actions,
+                horizon,
+                rung2,
+                rung2_plus_one,
+                rung3,
+            }),
+        )
+    };
 
     Ok(CheckReport {
         drug: drug.clone(),
         drug_ids,
         readout: readout.clone(),
+        resolutions: opts.resolutions.clone(),
         indications,
         target_actions,
         warnings,
+        warning_badge,
         path,
-        brakes,
         brakes_landing_on_path,
+        outbound_inhibits,
+        brakes,
         feedback_loops,
         claims,
-        ladder: LadderReport {
-            target,
-            direction,
-            direction_inferred,
-            horizon,
-            rung2,
-            rung2_plus_one,
-            rung3,
-        },
+        prior_claims,
+        direct_action_sign,
+        ladder,
         disclaimer: crate::DISCLAIMER.to_string(),
     })
 }

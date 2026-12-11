@@ -95,8 +95,20 @@ impl TissueMap {
         self.by_gene.get(gene).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Total keys present in the map (including unexpressed / unmapped genes).
     pub fn gene_count(&self) -> usize {
         self.by_gene.len()
+    }
+
+    /// Number of genes / complexes with at least one expressed tissue
+    /// (excluding unmapped / unexpressed entries).
+    pub fn expressed_gene_count(&self) -> usize {
+        self.by_gene.values().filter(|v| !v.is_empty()).count()
+    }
+
+    /// Iterator over `(gene_symbol, expressed_tissues)` pairs.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Vec<String>)> {
+        self.by_gene.iter()
     }
 
     /// Every tissue name in the sidecar, sorted.
@@ -183,7 +195,9 @@ pub const WARNINGS_FILENAME: &str = "opentargets_drug_warnings.json";
 /// sidecar bytes.
 pub fn warnings_counts(bytes: &[u8]) -> Result<(usize, usize)> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
-    let obj = value.as_object().ok_or("warnings sidecar is not a JSON object")?;
+    let obj = value
+        .as_object()
+        .ok_or("warnings sidecar is not a JSON object")?;
     let mut entries = 0usize;
     for v in obj.values() {
         entries += v.as_array().map_or(0, Vec::len);
@@ -213,7 +227,12 @@ pub fn load_warnings(edges_path: &Path) -> Result<Option<WarningsSidecar>> {
     }
     let bytes = std::fs::read(&path)?;
     let (drugs_with_warnings, warnings) = warnings_counts(&bytes)?;
-    Ok(Some(WarningsSidecar { path, bytes, drugs_with_warnings, warnings }))
+    Ok(Some(WarningsSidecar {
+        path,
+        bytes,
+        drugs_with_warnings,
+        warnings,
+    }))
 }
 
 #[cfg(test)]
@@ -223,7 +242,10 @@ mod tests {
     #[test]
     fn derives_protein_complex_tissues_from_subunit_intersection() {
         let mut raw = BTreeMap::new();
-        raw.insert("PIK3CA".into(), vec!["Liver".into(), "Lung".into(), "Skin".into()]);
+        raw.insert(
+            "PIK3CA".into(),
+            vec!["Liver".into(), "Lung".into(), "Skin".into()],
+        );
         raw.insert("PIK3R1".into(), vec!["Liver".into(), "Skin".into()]);
         raw.insert("PIK3CA_PIK3R1".into(), vec![]);
         raw.insert("PIK3CA_MISSING".into(), vec![]);

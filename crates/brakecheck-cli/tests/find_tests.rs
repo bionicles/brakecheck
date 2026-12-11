@@ -1,25 +1,14 @@
-//! Name resolution end to end: the `find` command, resolve-
-//! on-miss in `check` / `influence`, and the variadic flags.
-//! Everything runs against a freshly loaded demo store, with
-//! the aliases sidecar (data/opentargets_aliases.json, next
-//! to the edge file) in place — Dupixent is dupilumab's real
-//! trade name in Open Targets, and ERBB1 is EGFR's previous
-//! symbol in the target dataset.
+//! Name resolution, strict safety guarantees, variadic flags, and JSON modes.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn data_dir() -> PathBuf {
-    // Repo layout: data/ sits at the workspace root (../../data).
-    // The development tree nests the workspace one level deeper
-    // (../../../data). Use whichever holds the filed edge list.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo = root.join("../../data");
-    if repo.join("edges.json").exists() {
-        repo
-    } else {
-        root.join("../../../data")
-    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data")
+}
+
+fn shipped_store_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../store")
 }
 
 /// RAII temp directory cleanup so integration tests never leak stores in /tmp.
@@ -31,8 +20,8 @@ impl Drop for TempDir {
     }
 }
 
-/// Load a fresh demo store in a unique temp dir and return
-/// (base args, TempDir guard) for invoking the CLI against it.
+/// Load a fresh demo store in a unique temp dir (using `--no-enrich` for fast tests;
+/// full enriched store tests run separately against the shipped `store/`).
 fn loaded_store(test: &str) -> (Vec<String>, TempDir) {
     let bin = env!("CARGO_BIN_EXE_brakecheck-cli");
     let store_dir = std::env::temp_dir().join(format!(
@@ -55,6 +44,7 @@ fn loaded_store(test: &str) -> (Vec<String>, TempDir) {
                 .join("opentargets_drug_mechanisms.json")
                 .to_str()
                 .unwrap(),
+            "--no-enrich",
         ])
         .output()
         .expect("run load");
@@ -119,7 +109,7 @@ fn find_no_match_prints_closest_and_fails() {
 }
 
 #[test]
-fn check_trade_name_resolves_and_demo_passes() {
+fn check_trade_name_resolves_and_records_resolution_in_json() {
     let (base, _store) = loaded_store("check-trade");
     let out = run(&base, &["check", "--drug", "Dupixent", "--no-write"]);
     assert!(out.status.success(), "check failed: {}", stderr(&out));
@@ -128,20 +118,89 @@ fn check_trade_name_resolves_and_demo_passes() {
         text.contains("resolved 'Dupixent' to DUPILUMAB (drug, via alias: Dupixent)"),
         "missing resolution line:\n{text}"
     );
-    assert!(text.contains("DEMO OK"), "demo must pass:\n{text}");
+    assert!(
+        text.contains("=== BrakeCheck: DUPILUMAB -> STAT6 ==="),
+        "missing check header:\n{text}"
+    );
+
+    // JSON output carries the exact alias resolution audit trail.
+    let j = run(
+        &base,
+        &["check", "--drug", "Dupixent", "--no-write", "--json"],
+    );
+    assert!(j.status.success(), "check --json failed: {}", stderr(&j));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&j)).expect("valid JSON");
+    assert_eq!(v["drug"], "DUPILUMAB");
+    assert_eq!(v["resolutions"][0]["input"], "Dupixent");
+    assert_eq!(v["resolutions"][0]["canonical"], "DUPILUMAB");
+    assert_eq!(v["resolutions"][0]["via_alias"], "Dupixent");
 }
 
 #[test]
-fn check_one_letter_typo_fuzzy_resolves_uniquely() {
+fn check_typo_refuses_silent_substitution_and_suggests_match() {
     let (base, _store) = loaded_store("check-typo");
     let out = run(&base, &["check", "--drug", "DUPILUMABB", "--no-write"]);
-    assert!(out.status.success(), "check failed: {}", stderr(&out));
-    let text = stdout(&out);
     assert!(
-        text.contains("resolved 'DUPILUMABB' to DUPILUMAB (drug)"),
-        "missing resolution line:\n{text}"
+        !out.status.success(),
+        "fuzzy typo must never silently substitute and succeed"
     );
-    assert!(text.contains("DEMO OK"), "demo must pass:\n{text}");
+    let err = stderr(&out);
+    assert!(
+        err.contains("will not auto-substitute") && err.contains("DUPILUMAB"),
+        "expected refusal with DUPILUMAB suggestion:\n{err}"
+    );
+}
+
+#[test]
+fn check_shipped_store_refuses_cysteine_igfbp2_and_notagene_swaps() {
+    let store_path = shipped_store_dir();
+    if !store_path.exists() {
+        return;
+    }
+    let base = vec![
+        "--store".to_string(),
+        store_path.to_str().unwrap().to_string(),
+    ];
+
+    // CYSTEINE must NEVER silently run as OXYBUTYNIN!
+    let cys = run(
+        &base,
+        &["check", "--drug", "CYSTEINE", "--readout", "STAT6"],
+    );
+    assert!(!cys.status.success(), "CYSTEINE must fail cleanly");
+    assert!(stderr(&cys).contains("will not auto-substitute"));
+
+    // IGFBP2 must NEVER silently run as MIIP!
+    let igf = run(
+        &base,
+        &["check", "--drug", "DUPILUMAB", "--readout", "IGFBP2"],
+    );
+    assert!(!igf.status.success(), "IGFBP2 must fail cleanly");
+    assert!(stderr(&igf).contains("will not auto-substitute"));
+
+    // NOTAGENE must suggest genes, NEVER unrelated drugs!
+    let ng = run(
+        &base,
+        &["check", "--drug", "DUPILUMAB", "--readout", "NOTAGENE"],
+    );
+    assert!(!ng.status.success(), "NOTAGENE must fail cleanly");
+    let ng_err = stderr(&ng);
+    assert!(
+        ng_err.contains("closest genes in the store") && !ng_err.contains("(drug)"),
+        "missing gene fallback must only suggest genes:\n{ng_err}"
+    );
+
+    // Exact brand alias Ozempic still resolves cleanly from embedded Relate aliases!
+    let oz = run(
+        &base,
+        &["check", "--drug", "Ozempic", "--readout", "GLP1R", "--json"],
+    );
+    assert!(oz.status.success(), "Ozempic failed: {}", stderr(&oz));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&oz)).expect("valid JSON");
+    assert_eq!(v["drug"], "SEMAGLUTIDE");
+    assert_eq!(v["resolutions"][0]["input"], "Ozempic");
+    assert_eq!(v["direct_action_sign"], 1);
+    assert!(v["ladder"].is_null());
 }
 
 #[test]
@@ -155,7 +214,7 @@ fn check_ambiguous_fragment_lists_candidates_and_runs_nothing() {
         "error must list the candidates:\n{err}"
     );
     assert!(
-        !stdout(&out).contains("DEMO OK"),
+        !stdout(&out).contains("=== BrakeCheck:"),
         "nothing may run on an ambiguous input"
     );
 }
@@ -191,17 +250,12 @@ fn variadic_check_runs_every_pair() {
     assert!(out.status.success(), "check failed: {}", stderr(&out));
     let text = stdout(&out);
     assert!(
-        text.contains("=== BrakeCheck demo: DUPILUMAB / readout STAT6 ==="),
+        text.contains("=== BrakeCheck: DUPILUMAB -> STAT6 ==="),
         "first pair missing:\n{text}"
     );
     assert!(
-        text.contains("=== BrakeCheck demo: GEFITINIB / readout STAT6 ==="),
+        text.contains("=== BrakeCheck: GEFITINIB -> STAT6 ==="),
         "second pair missing:\n{text}"
-    );
-    assert_eq!(
-        text.matches("DEMO OK").count(),
-        2,
-        "both pairs must complete:\n{text}"
     );
 }
 
@@ -254,26 +308,62 @@ fn variadic_influence_writes_one_folder_per_readout() {
 fn check_handles_multi_target_one_hop_and_direct_zero_hop() {
     let (base, _store) = loaded_store("edge-cases");
 
-    // Multi-target 1-hop: AFATINIB -> EGFR -> STAT3 (must not crash or pick ERBB4 3-hop path).
-    let af = run(&base, &["check", "--drug", "AFATINIB", "--readout", "STAT3", "--no-write"]);
-    assert!(af.status.success(), "AFATINIB/STAT3 failed: {}", stderr(&af));
+    // Multi-target 1-hop: AFATINIB -> EGFR -> STAT3.
+    let af = run(
+        &base,
+        &[
+            "check",
+            "--drug",
+            "AFATINIB",
+            "--readout",
+            "STAT3",
+            "--no-write",
+        ],
+    );
+    assert!(
+        af.status.success(),
+        "AFATINIB/STAT3 failed: {}",
+        stderr(&af)
+    );
     let af_out = stdout(&af);
-    assert!(af_out.contains("EGFR -ACTIVATES"), "expected 1-hop EGFR route:\n{af_out}");
-    assert!(af_out.contains("DEMO OK"));
+    assert!(
+        af_out.contains("EGFR -ACTIVATES"),
+        "expected 1-hop EGFR route:\n{af_out}"
+    );
 
-    // Direct 0-hop: GEFITINIB directly targets EGFR.
-    let dir = run(&base, &["check", "--drug", "GEFITINIB", "--readout", "EGFR", "--no-write"]);
-    assert!(dir.status.success(), "GEFITINIB/EGFR failed: {}", stderr(&dir));
+    // Direct 0-hop: GEFITINIB directly targets EGFR (skips redundant sign propagation).
+    let dir = run(
+        &base,
+        &[
+            "check",
+            "--drug",
+            "GEFITINIB",
+            "--readout",
+            "EGFR",
+            "--no-write",
+        ],
+    );
+    assert!(
+        dir.status.success(),
+        "GEFITINIB/EGFR failed: {}",
+        stderr(&dir)
+    );
     let dir_out = stdout(&dir);
-    assert!(dir_out.contains("EGFR (direct target)"), "expected direct hit:\n{dir_out}");
-    assert!(dir_out.contains("DEMO OK"));
+    assert!(
+        dir_out.contains("EGFR (direct target)"),
+        "expected direct hit:\n{dir_out}"
+    );
+    assert!(
+        dir_out.contains("DIRECT TARGET ACTION (0 hops"),
+        "expected direct-target action summary:\n{dir_out}"
+    );
 }
 
 #[test]
 fn check_through_warnings_and_json_modes() {
     let (base, _store) = loaded_store("features");
 
-    // Custom --through + --json output.
+    // Custom --through (including TrivialEndpoint IL4R) + --json output.
     let out = run(
         &base,
         &[
@@ -286,24 +376,46 @@ fn check_through_warnings_and_json_modes() {
             "JAK1",
             "--through",
             "GATA3",
+            "--through",
+            "IL4R",
             "--no-write",
             "--json",
         ],
     );
-    assert!(out.status.success(), "check --json failed: {}", stderr(&out));
+    assert!(
+        out.status.success(),
+        "check --json failed: {}",
+        stderr(&out)
+    );
     let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid JSON");
     assert_eq!(v["drug"], "DUPILUMAB");
     assert_eq!(v["readout"], "STAT6");
-    assert_eq!(v["claims"].as_array().unwrap().len(), 2);
+    assert_eq!(v["claims"].as_array().unwrap().len(), 3);
     assert_eq!(v["claims"][0]["through"], "JAK1");
     assert_eq!(v["claims"][0]["verdict"], "supported");
     assert_eq!(v["claims"][1]["through"], "GATA3");
-    assert_eq!(v["claims"][1]["verdict"], "contradicted");
+    assert_eq!(v["claims"][1]["verdict"], "detour");
+    assert_eq!(v["claims"][2]["through"], "IL4R");
+    assert_eq!(v["claims"][2]["verdict"], "trivial_endpoint");
     assert_eq!(v["disclaimer"], brakecheck::DISCLAIMER);
 
     // Safety warning surfaces on MOBOCERTINIB.
-    let mobo = run(&base, &["check", "--drug", "MOBOCERTINIB", "--readout", "STAT6", "--no-write"]);
-    assert!(mobo.status.success(), "MOBOCERTINIB check failed: {}", stderr(&mobo));
+    let mobo = run(
+        &base,
+        &[
+            "check",
+            "--drug",
+            "MOBOCERTINIB",
+            "--readout",
+            "STAT6",
+            "--no-write",
+        ],
+    );
+    assert!(
+        mobo.status.success(),
+        "MOBOCERTINIB check failed: {}",
+        stderr(&mobo)
+    );
     let mobo_out = stdout(&mobo);
     assert!(
         mobo_out.contains("SAFETY WARNING [BLACK BOX WARNING]"),
@@ -331,5 +443,4 @@ fn check_through_warnings_and_json_modes() {
     let qv: serde_json::Value = serde_json::from_str(&stdout(&qj)).expect("valid query JSON");
     assert_eq!(qv["row_count"], 1);
     assert_eq!(qv["rows"][0]["s"], "IL4R");
-    assert_eq!(qv["disclaimer"], brakecheck::DISCLAIMER);
 }

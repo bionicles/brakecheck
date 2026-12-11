@@ -210,10 +210,11 @@ fn main() -> Result<(), BoxErr> {
             }
             targets.sort_by(|a, b| a.id.cmp(&b.id));
             let key = serde_json::to_string(&targets)?;
-            per_drug
-                .entry(chembl.clone())
-                .or_default()
-                .insert((mechanism.clone(), action.clone(), key));
+            per_drug.entry(chembl.clone()).or_default().insert((
+                mechanism.clone(),
+                action.clone(),
+                key,
+            ));
         }
     }
     // symbol-less-but-present ids cannot be separated from absent ids
@@ -224,7 +225,10 @@ fn main() -> Result<(), BoxErr> {
         .filter_map(|r| get_str(r, "id"))
         .map(|s| Box::leak(s.into_boxed_str()) as &str)
         .collect();
-    let absent_exact = unmappable_ids.iter().filter(|id| !present_ids.contains(id.as_str())).count();
+    let absent_exact = unmappable_ids
+        .iter()
+        .filter(|id| !present_ids.contains(id.as_str()))
+        .count();
     let target_nosym = unmappable_ids.len() - absent_exact;
     println!(
         "mechanism expansion: {} row x drug expansions; {} dropped (no targets listed); \
@@ -301,10 +305,22 @@ fn main() -> Result<(), BoxErr> {
         "parser check: load_mechanisms reads back {} drugs",
         parsed.len()
     );
-    for demo in ["CHEMBL2108675", "CHEMBL939", "CHEMBL553", "CHEMBL3353410",
-                 "CHEMBL1173655", "CHEMBL4558324", "CHEMBL4650319"] {
+    for demo in [
+        "CHEMBL2108675",
+        "CHEMBL939",
+        "CHEMBL553",
+        "CHEMBL3353410",
+        "CHEMBL1173655",
+        "CHEMBL4558324",
+        "CHEMBL4650319",
+    ] {
         match parsed.get(demo) {
-            Some(d) => println!("  demo drug {} ({}) present: {} rows", demo, d.name, d.mechanisms_of_action.rows.len()),
+            Some(d) => println!(
+                "  demo drug {} ({}) present: {} rows",
+                demo,
+                d.name,
+                d.mechanisms_of_action.rows.len()
+            ),
             None => println!("  demo drug {} MISSING", demo),
         }
     }
@@ -399,8 +415,10 @@ fn main() -> Result<(), BoxErr> {
             }
         }
     }
-    let not_in_net: Vec<&String> =
-        layer_symbols.iter().filter(|s| !net_genes.contains(*s)).collect();
+    let not_in_net: Vec<&String> = layer_symbols
+        .iter()
+        .filter(|s| !net_genes.contains(*s))
+        .collect();
     println!(
         "network check: {} target symbols, {} already genes in the OmniPath network, \
          {} not in the network (add_drugs would create bare Gene nodes for those)",
@@ -444,12 +462,14 @@ fn main() -> Result<(), BoxErr> {
                     "datasourceId",
                 ],
             );
-            let reader = builder.with_projection(mask).with_batch_size(65_536).build()?;
+            let reader = builder
+                .with_projection(mask)
+                .with_batch_size(65_536)
+                .build()?;
             for batch in reader {
                 let batch = batch?;
                 let tg = batch_str(&batch, "targetId").expect("targetId column");
-                let ti =
-                    batch_str(&batch, "tissueBiosampleFromSource").expect("tissue column");
+                let ti = batch_str(&batch, "tissueBiosampleFromSource").expect("tissue column");
                 let dt = batch_str(&batch, "datatypeId").expect("datatypeId column");
                 let un = batch_str(&batch, "unit").expect("unit column");
                 let ds = batch_str(&batch, "datasourceId").expect("datasourceId column");
@@ -528,7 +548,10 @@ fn main() -> Result<(), BoxErr> {
         };
         put("warningType", get_str(r, "warningType").map(Value::from));
         put("description", get_str(r, "description").map(Value::from));
-        put("toxicityClass", get_str(r, "toxicityClass").map(Value::from));
+        put(
+            "toxicityClass",
+            get_str(r, "toxicityClass").map(Value::from),
+        );
         put("country", get_str(r, "country").map(Value::from));
         put("efoTerm", get_str(r, "efoTerm").map(Value::from));
         put("efoId", get_str(r, "efoId").map(Value::from));
@@ -573,9 +596,9 @@ fn main() -> Result<(), BoxErr> {
     for (chembl, ws) in warnings_by_drug.iter_mut() {
         ws.sort_by_key(|a| a.to_string());
         ws.dedup();
-        let has_bb = ws.iter().any(|w| {
-            w.get("warningType").and_then(|v| v.as_str()) == Some("Black Box Warning")
-        });
+        let has_bb = ws
+            .iter()
+            .any(|w| w.get("warningType").and_then(|v| v.as_str()) == Some("Black Box Warning"));
         if has_bb {
             blackbox_drugs += 1;
         }
