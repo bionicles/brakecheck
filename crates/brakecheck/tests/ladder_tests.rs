@@ -49,7 +49,7 @@ fn rung2_short_mechanism_says_down() {
 
 #[test]
 fn rung2_longer_horizon_turns_ambiguous() {
-    // At 4 hops a detour disagrees: IL4R -> JAK1 -> STAT1 -> CREBBP -|
+    // At 4 hops a detour disagrees: IL4R -> JAK1 -> STAT1 -| CREBBP ->
     // STAT6 predicts the opposite sign. The layer reports AMBIGUOUS
     // instead of picking a side; that is the honest answer.
     let adj = adj();
@@ -66,7 +66,7 @@ fn rung2_longer_horizon_turns_ambiguous() {
 fn rung3_claim_survives_losing_its_main_edge() {
     // Delete JAK2 -> STAT6: the prediction at the near-shortest
     // horizon stays "down", because a backup route carries it:
-    // IL4R -> IRS1 -> PTPN1 -| STAT6.
+    // IL4R -> IRS1 -| PTPN1 -| STAT6 (two inhibitions = net activation).
     let adj = adj();
     let c = ladder::rung3_counterfactual(&adj, "IL4R", -1, "STAT6", ("JAK2", "STAT6"), 3);
     assert_eq!(c.verdict, "unchanged");
@@ -74,6 +74,10 @@ fn rung3_claim_survives_losing_its_main_edge() {
     assert_eq!(
         witness_genes(&c.after.witnesses[&-1]),
         vec!["IRS1", "PTPN1", "STAT6"]
+    );
+    assert_eq!(
+        ladder::format_signed_witness("IL4R", &c.after.witnesses[&-1]),
+        "IL4R -> IRS1 -| PTPN1 -| STAT6"
     );
 }
 

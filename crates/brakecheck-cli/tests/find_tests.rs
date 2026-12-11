@@ -22,9 +22,18 @@ fn data_dir() -> PathBuf {
     }
 }
 
+/// RAII temp directory cleanup so integration tests never leak stores in /tmp.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Load a fresh demo store in a unique temp dir and return
-/// (base args, store dir) for invoking the CLI against it.
-fn loaded_store(test: &str) -> (Vec<String>, PathBuf) {
+/// (base args, TempDir guard) for invoking the CLI against it.
+fn loaded_store(test: &str) -> (Vec<String>, TempDir) {
     let bin = env!("CARGO_BIN_EXE_brakecheck-cli");
     let store_dir = std::env::temp_dir().join(format!(
         "brakecheck-find-test-{test}-{}",
@@ -54,7 +63,7 @@ fn loaded_store(test: &str) -> (Vec<String>, PathBuf) {
         "load failed: {}",
         String::from_utf8_lossy(&load.stderr)
     );
-    (base, store_dir)
+    (base, TempDir(store_dir))
 }
 
 fn run(base: &[String], args: &[&str]) -> Output {
@@ -238,4 +247,89 @@ fn variadic_influence_writes_one_folder_per_readout() {
             "folder {f} must carry its manifest"
         );
     }
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn check_handles_multi_target_one_hop_and_direct_zero_hop() {
+    let (base, _store) = loaded_store("edge-cases");
+
+    // Multi-target 1-hop: AFATINIB -> EGFR -> STAT3 (must not crash or pick ERBB4 3-hop path).
+    let af = run(&base, &["check", "--drug", "AFATINIB", "--readout", "STAT3", "--no-write"]);
+    assert!(af.status.success(), "AFATINIB/STAT3 failed: {}", stderr(&af));
+    let af_out = stdout(&af);
+    assert!(af_out.contains("EGFR -ACTIVATES"), "expected 1-hop EGFR route:\n{af_out}");
+    assert!(af_out.contains("DEMO OK"));
+
+    // Direct 0-hop: GEFITINIB directly targets EGFR.
+    let dir = run(&base, &["check", "--drug", "GEFITINIB", "--readout", "EGFR", "--no-write"]);
+    assert!(dir.status.success(), "GEFITINIB/EGFR failed: {}", stderr(&dir));
+    let dir_out = stdout(&dir);
+    assert!(dir_out.contains("EGFR (direct target)"), "expected direct hit:\n{dir_out}");
+    assert!(dir_out.contains("DEMO OK"));
+}
+
+#[test]
+fn check_through_warnings_and_json_modes() {
+    let (base, _store) = loaded_store("features");
+
+    // Custom --through + --json output.
+    let out = run(
+        &base,
+        &[
+            "check",
+            "--drug",
+            "DUPILUMAB",
+            "--readout",
+            "STAT6",
+            "--through",
+            "JAK1",
+            "--through",
+            "GATA3",
+            "--no-write",
+            "--json",
+        ],
+    );
+    assert!(out.status.success(), "check --json failed: {}", stderr(&out));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid JSON");
+    assert_eq!(v["drug"], "DUPILUMAB");
+    assert_eq!(v["readout"], "STAT6");
+    assert_eq!(v["claims"].as_array().unwrap().len(), 2);
+    assert_eq!(v["claims"][0]["through"], "JAK1");
+    assert_eq!(v["claims"][0]["verdict"], "supported");
+    assert_eq!(v["claims"][1]["through"], "GATA3");
+    assert_eq!(v["claims"][1]["verdict"], "contradicted");
+    assert_eq!(v["disclaimer"], brakecheck::DISCLAIMER);
+
+    // Safety warning surfaces on MOBOCERTINIB.
+    let mobo = run(&base, &["check", "--drug", "MOBOCERTINIB", "--readout", "STAT6", "--no-write"]);
+    assert!(mobo.status.success(), "MOBOCERTINIB check failed: {}", stderr(&mobo));
+    let mobo_out = stdout(&mobo);
+    assert!(
+        mobo_out.contains("SAFETY WARNING [BLACK BOX WARNING]"),
+        "expected safety warning on MOBOCERTINIB:\n{mobo_out}"
+    );
+
+    // find --json and query --json.
+    let fj = run(&base, &["find", "Dupixent", "--json"]);
+    assert!(fj.status.success(), "find --json failed: {}", stderr(&fj));
+    let fv: serde_json::Value = serde_json::from_str(&stdout(&fj)).expect("valid find JSON");
+    assert_eq!(fv["matched"], true);
+    assert_eq!(fv["matches"][0]["name"], "DUPILUMAB");
+    assert_eq!(fv["disclaimer"], brakecheck::DISCLAIMER);
+
+    let qj = run(
+        &base,
+        &[
+            "query",
+            "--cypher",
+            "MATCH (d:Drug {name: 'DUPILUMAB'})-[:TARGETS]->(g:Gene) RETURN g.symbol AS s",
+            "--json",
+        ],
+    );
+    assert!(qj.status.success(), "query --json failed: {}", stderr(&qj));
+    let qv: serde_json::Value = serde_json::from_str(&stdout(&qj)).expect("valid query JSON");
+    assert_eq!(qv["row_count"], 1);
+    assert_eq!(qv["rows"][0]["s"], "IL4R");
+    assert_eq!(qv["disclaimer"], brakecheck::DISCLAIMER);
 }

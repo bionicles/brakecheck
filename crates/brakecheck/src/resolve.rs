@@ -1,40 +1,39 @@
-//! Name resolution: the ONE shared search function for the
-//! whole tool (the user's DRY rule). The `find` command is a
-//! thin wrapper over [`resolve`], and `check` / `influence`
-//! call the same function whenever an input name misses, so a
-//! trade name, a previous gene symbol, or a one-letter typo
-//! behaves identically everywhere.
+//! Name resolution: the single shared search function for the
+//! whole tool. The `find` command is a thin wrapper over
+//! [`resolve`], and `check` / `influence` call the same function
+//! whenever an input name misses an exact match, so a trade name,
+//! a previous gene symbol, or a one-letter typo behaves identically
+//! everywhere.
 //!
 //! Candidates are the names that actually exist in the opened
 //! store (Drug names, Gene symbols, Disease names), enriched
 //! with aliases from the Open Targets sidecar
 //! (`opentargets_aliases.json`, next to the edge file) when it
-//! is present: drug synonyms and trade names keyed by ChEMBL
-//! id, gene previous symbols / synonyms / protein names keyed
-//! by approved symbol, disease synonyms keyed by disease id.
-//! Without the sidecar the resolver runs store-only and the
-//! demo still works.
+//! is present. Cross-entity canonical name collisions (e.g. a drug
+//! synonym list that mentions a distinct drug's canonical name such
+//! as `erlotinib` listed under `GEFITINIB`) are filtered out during
+//! sidecar loading so one drug or gene can never silently alias to
+//! a completely different entity.
 //!
 //! Ranking is deterministic. Tiers, best first: exact
 //! (canonical name, case-insensitive), then alias exact, then
 //! prefix, then substring, then fuzzy. Prefix, substring and
 //! fuzzy consider the canonical name and the aliases; within
 //! a tier a canonical hit beats an alias hit, then smaller
-//! edit distance, then name. Fuzzy is plain Levenshtein with
-//! a small threshold that grows with the query length (see
-//! [`fuzzy_threshold`]).
+//! edit distance, then name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use relate::Connection;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::store::{rows_as_maps, value_as_str};
 use crate::Result;
 
 /// What kind of node a candidate (or an input) names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Drug,
     Gene,
@@ -61,7 +60,7 @@ impl Kind {
 }
 
 /// One resolvable name in the store.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     /// The canonical name as stored (drugs are uppercase,
     /// genes are symbols, diseases are display names).
@@ -75,7 +74,8 @@ pub struct Candidate {
 }
 
 /// How a match was made, best first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Tier {
     Exact,
     AliasExact,
@@ -97,7 +97,7 @@ impl Tier {
 }
 
 /// One ranked match against a candidate.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Match {
     pub name: String,
     pub kind: Kind,
@@ -110,11 +110,14 @@ pub struct Match {
     pub distance: Option<usize>,
 }
 
-/// Levenshtein edit distance over chars (implemented here so
-/// the resolver needs no new crates).
+/// Levenshtein edit distance over chars.
 pub fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
+    levenshtein_chars(&a, &b)
+}
+
+fn levenshtein_chars(a: &[char], b: &[char]) -> usize {
     if a.is_empty() {
         return b.len();
     }
@@ -134,6 +137,41 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Bounded Levenshtein over pre-collected char slices: returns `None`
+/// immediately if `|a.len() - b.len()| > max_dist` or as soon as every
+/// cell in a DP row exceeds `max_dist`.
+fn levenshtein_bounded(a: &[char], b: &[char], max_dist: usize) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > max_dist {
+        return None;
+    }
+    if a.is_empty() {
+        return (b.len() <= max_dist).then_some(b.len());
+    }
+    if b.is_empty() {
+        return (a.len() <= max_dist).then_some(a.len());
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur: Vec<usize> = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        let mut row_min = cur[0];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            let val = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+            cur[j + 1] = val;
+            if val < row_min {
+                row_min = val;
+            }
+        }
+        if row_min > max_dist {
+            return None;
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let d = prev[b.len()];
+    (d <= max_dist).then_some(d)
+}
+
 /// The fuzzy threshold: a small number of edits, growing with
 /// the query length (roughly one edit per three characters,
 /// at least one, at most three).
@@ -144,42 +182,54 @@ pub fn fuzzy_threshold(query_len: usize) -> usize {
 /// The best tier at which `query` hits one name (canonical or
 /// alias), or None. `via` is the alias when the hit came
 /// through one.
-fn best_hit(query_l: &str, name: &str, aliases: &[String]) -> Option<(Tier, Option<String>, Option<usize>)> {
+fn best_hit(
+    query_l: &str,
+    query_chars: &[char],
+    threshold: usize,
+    name: &str,
+    aliases: &[String],
+) -> Option<(Tier, Option<String>, Option<usize>)> {
     let name_l = name.to_lowercase();
     if name_l == query_l {
         return Some((Tier::Exact, None, None));
     }
-    for a in aliases {
-        if a.to_lowercase() == query_l {
-            return Some((Tier::AliasExact, Some(a.clone()), None));
+    let aliases_l: Vec<String> = aliases.iter().map(|a| a.to_lowercase()).collect();
+    for (orig, a_l) in aliases.iter().zip(&aliases_l) {
+        if a_l == query_l {
+            return Some((Tier::AliasExact, Some(orig.clone()), None));
         }
     }
     if !query_l.is_empty() && name_l.starts_with(query_l) {
         return Some((Tier::Prefix, None, None));
     }
-    for a in aliases {
-        if !query_l.is_empty() && a.to_lowercase().starts_with(query_l) {
-            return Some((Tier::Prefix, Some(a.clone()), None));
+    for (orig, a_l) in aliases.iter().zip(&aliases_l) {
+        if !query_l.is_empty() && a_l.starts_with(query_l) {
+            return Some((Tier::Prefix, Some(orig.clone()), None));
         }
     }
     if !query_l.is_empty() && name_l.contains(query_l) {
         return Some((Tier::Substring, None, None));
     }
-    for a in aliases {
-        if !query_l.is_empty() && a.to_lowercase().contains(query_l) {
-            return Some((Tier::Substring, Some(a.clone()), None));
+    for (orig, a_l) in aliases.iter().zip(&aliases_l) {
+        if !query_l.is_empty() && a_l.contains(query_l) {
+            return Some((Tier::Substring, Some(orig.clone()), None));
         }
     }
-    let threshold = fuzzy_threshold(query_l.chars().count());
     let mut best: Option<(usize, Option<String>)> = None;
-    let d = levenshtein(query_l, &name_l);
-    if d <= threshold {
+    let name_chars: Vec<char> = name_l.chars().collect();
+    if let Some(d) = levenshtein_bounded(query_chars, &name_chars, threshold) {
         best = Some((d, None));
     }
-    for a in aliases {
-        let d = levenshtein(query_l, &a.to_lowercase());
-        if d <= threshold && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
-            best = Some((d, Some(a.clone())));
+    for (orig, a_l) in aliases.iter().zip(&aliases_l) {
+        // An alias only beats the current best if strictly closer.
+        let limit = match best {
+            Some((0, _)) => break,
+            Some((bd, _)) => bd - 1,
+            None => threshold,
+        };
+        let a_chars: Vec<char> = a_l.chars().collect();
+        if let Some(d) = levenshtein_bounded(query_chars, &a_chars, limit) {
+            best = Some((d, Some(orig.clone())));
         }
     }
     best.map(|(d, via)| (Tier::Fuzzy, via, Some(d)))
@@ -194,9 +244,13 @@ pub fn resolve(query: &str, candidates: &[Candidate]) -> Vec<Match> {
     if q.is_empty() {
         return Vec::new();
     }
+    let q_chars: Vec<char> = q.chars().collect();
+    let threshold = fuzzy_threshold(q_chars.len());
     let mut out: Vec<Match> = Vec::new();
     for c in candidates {
-        if let Some((tier, via_alias, distance)) = best_hit(&q, &c.name, &c.aliases) {
+        if let Some((tier, via_alias, distance)) =
+            best_hit(&q, &q_chars, threshold, &c.name, &c.aliases)
+        {
             out.push(Match {
                 name: c.name.clone(),
                 kind: c.kind,
@@ -222,14 +276,19 @@ pub fn resolve(query: &str, candidates: &[Candidate]) -> Vec<Match> {
 /// the fuzzy threshold — for "no match; closest:" messages.
 pub fn closest(query: &str, candidates: &[Candidate], n: usize) -> Vec<Match> {
     let q = query.trim().to_lowercase();
+    let q_chars: Vec<char> = q.chars().collect();
     let mut scored: Vec<Match> = candidates
         .iter()
         .map(|c| {
-            let mut d = levenshtein(&q, &c.name.to_lowercase());
+            let name_chars: Vec<char> = c.name.to_lowercase().chars().collect();
+            let mut d = levenshtein_chars(&q_chars, &name_chars);
             let mut via = None;
             for a in &c.aliases {
-                let da = levenshtein(&q, &a.to_lowercase());
-                if da < d {
+                if d == 0 {
+                    break;
+                }
+                let a_chars: Vec<char> = a.to_lowercase().chars().collect();
+                if let Some(da) = levenshtein_bounded(&q_chars, &a_chars, d - 1) {
                     d = da;
                     via = Some(a.clone());
                 }
@@ -315,7 +374,6 @@ pub fn aliases_path(edges_path: &Path) -> PathBuf {
 #[derive(Debug, Deserialize)]
 struct AliasDrug {
     id: String,
-    #[allow(dead_code)]
     name: String,
     #[serde(default)]
     aliases: Vec<String>,
@@ -359,17 +417,49 @@ pub struct Aliases {
 }
 
 impl Aliases {
-    /// Parse the sidecar's JSON bytes.
+    /// Parse the sidecar's JSON bytes. Drops cross-entity canonical
+    /// name collisions (e.g., another drug's canonical name appearing
+    /// in a drug's synonym list, or another gene's canonical HGNC
+    /// symbol appearing in a gene's alias list) so querying one real
+    /// drug or gene can never silently alias to a different one.
     pub fn from_json(bytes: &[u8]) -> Result<Aliases> {
         let file: AliasFile = serde_json::from_slice(bytes)?;
+        let canonical_drugs: HashSet<String> = file
+            .drugs
+            .iter()
+            .map(|d| d.name.to_lowercase())
+            .collect();
+        let canonical_genes: HashSet<String> = file
+            .genes
+            .iter()
+            .map(|g| g.symbol.to_uppercase())
+            .collect();
+
         let mut out = Aliases::default();
         for d in file.drugs {
-            out.drugs_by_id.insert(d.id, d.aliases);
+            let own = d.name.to_lowercase();
+            let filtered: Vec<String> = d
+                .aliases
+                .into_iter()
+                .filter(|a| {
+                    let al = a.to_lowercase();
+                    al != own && !canonical_drugs.contains(&al)
+                })
+                .collect();
+            out.drugs_by_id.insert(d.id, filtered);
         }
         for g in file.genes {
-            out.gene_id_by_symbol
-                .insert(g.symbol.to_uppercase(), g.id);
-            out.genes_by_symbol.insert(g.symbol.to_uppercase(), g.aliases);
+            let own = g.symbol.to_uppercase();
+            let filtered: Vec<String> = g
+                .aliases
+                .into_iter()
+                .filter(|a| {
+                    let au = a.to_uppercase();
+                    au != own && !canonical_genes.contains(&au)
+                })
+                .collect();
+            out.gene_id_by_symbol.insert(own.clone(), g.id);
+            out.genes_by_symbol.insert(own, filtered);
         }
         for d in file.diseases {
             out.diseases_by_id.insert(d.id, d.aliases);
@@ -545,19 +635,15 @@ mod tests {
             cand("DUPILUMAB", Kind::Drug, &["Dupixent"]),
             cand("DUPIXENT-PLACEHOLDER", Kind::Drug, &[]),
         ];
-        // exact
         let m = resolve("dupilumab", &cands);
         assert_eq!(m[0].name, "DUPILUMAB");
         assert_eq!(m[0].tier, Tier::Exact);
-        // alias exact
         let m = resolve("Dupixent", &cands);
         assert_eq!(m[0].name, "DUPILUMAB");
         assert_eq!(m[0].tier, Tier::AliasExact);
         assert_eq!(m[0].via_alias.as_deref(), Some("Dupixent"));
-        // prefix
         let m = resolve("dupi", &cands);
         assert_eq!(m[0].tier, Tier::Prefix);
-        // fuzzy
         let m = resolve("dupilumabb", &cands);
         assert_eq!(m[0].name, "DUPILUMAB");
         assert_eq!(m[0].tier, Tier::Fuzzy);
@@ -579,10 +665,37 @@ mod tests {
             UniqueResolution::Resolved(m) => assert_eq!(m.name, "DUPILUMAB"),
             other => panic!("expected Resolved, got {other:?}"),
         }
-        // a gene symbol asked as a drug: no in-kind match at all
         assert_eq!(
             resolve_unique("STAT6", &cands, Kind::Drug),
             UniqueResolution::NoMatch
+        );
+    }
+
+    #[test]
+    fn filters_cross_drug_and_cross_gene_canonical_collisions() {
+        let raw = br#"{
+            "drugs": [
+                {"id": "CHEMBL1487", "name": "ATORVASTATIN", "aliases": ["Lipitor"]},
+                {"id": "CHEMBL1064", "name": "SIMVASTATIN", "aliases": ["Zocor", "atorvastatin"]}
+            ],
+            "genes": [
+                {"id": "ENSG1", "symbol": "EGFR", "aliases": ["ERBB1", "STAT6"]},
+                {"id": "ENSG2", "symbol": "STAT6", "aliases": ["IL-4-STAT"]}
+            ],
+            "diseases": []
+        }"#;
+        let aliases = Aliases::from_json(raw).expect("parse");
+        let simva_aliases = aliases.aliases_for(Kind::Drug, "SIMVASTATIN", Some("CHEMBL1064"));
+        assert!(simva_aliases.contains(&"Zocor".to_string()));
+        assert!(
+            !simva_aliases.iter().any(|a| a.eq_ignore_ascii_case("atorvastatin")),
+            "another drug's canonical name must not remain as an alias: {simva_aliases:?}"
+        );
+        let egfr_aliases = aliases.gene_aliases("EGFR");
+        assert!(egfr_aliases.contains(&"ERBB1".to_string()));
+        assert!(
+            !egfr_aliases.iter().any(|a| a.eq_ignore_ascii_case("STAT6")),
+            "another gene's canonical symbol must not remain as an alias: {egfr_aliases:?}"
         );
     }
 }

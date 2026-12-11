@@ -1,34 +1,23 @@
-//! Ladder layer (port of ladder.py): Pearl's ladder of causation on
-//! the signed public graph, computed over `data/edges.json` so the
-//! counterfactual can delete an edge without touching the store.
+//! Causation ladder (Pearl's rungs 2 and 3) over the signed public
+//! graph, computed over `data/edges.json` so counterfactuals can
+//! remove an edge without mutating the Relate store.
 //!
-//! Rung 1 (seeing) is Q1–Q3 in `queries`. This module adds:
-//!
-//! Rung 2 (doing) — set a node up (+1) or down (−1) and predict the
-//! readout's direction: multiply the signs along every path from the
-//! node to the readout. If every path agrees, that is the prediction.
-//! If paths disagree, the answer is AMBIGUOUS and we say so. Sign
-//! prediction is only sound on the monotone fragment, and this
-//! literature graph is not monotone everywhere, so ambiguity is a
-//! result, not a failure.
-//!
-//! Rung 3 (imagining) — re-run the same prediction with one edge
-//! removed. If the prediction flips, the path vanishes, or an
-//! ambiguity resolves, the removed edge was load-bearing for the
-//! claim. The edge is removed from an in-memory copy only; the
-//! store is never modified.
-//!
-//! The same BFS also answers the inverse problem (`preimage`):
-//! walk the reversed graph out of a readout and every gene reached
-//! is a gene that can influence the readout, with the net sign of
-//! its shortest routes. The `influence` command reports that set.
-//!
-//! On the wording of results, see the one shared line in
-//! `crate::DISCLAIMER`. A +1 means "the graph says this readout
-//! goes up", nothing about a patient.
+//! - **Rung 2 (doing)** — perturb a node up (`+1`) or down (`-1`) and
+//!   predict the readout's direction by multiplying edge signs along
+//!   all reachable signed paths within `max_hops`. If all paths agree,
+//!   that is the prediction; if paths disagree, the answer is
+//!   `ambiguous`.
+//! - **Rung 3 (imagining)** — re-run the same prediction with one edge
+//!   removed. If the prediction flips, the path vanishes, or an
+//!   ambiguity resolves, the removed edge was load-bearing.
+//! - **Inverse problem (`preimage`)** — walk the reversed graph out of
+//!   a readout to find every gene that can influence it, with shortest
+//!   distance and shortest witness path per net sign.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
+
+use serde::{Deserialize, Serialize};
 
 use crate::omnipath::EdgeFile;
 use crate::Result;
@@ -71,21 +60,24 @@ type State = (String, i8);
 /// is None.
 type ParentMap = HashMap<State, Option<(String, i8, i8, String)>>;
 
-/// The shared traversal: breadth-first over (node, sign) states out
-/// of `origin` (starting sign `direction`), following `adj`, up to
-/// `max_hops`. A state is new only the first time that node is
-/// reached with that sign, so the search stays small even on a
-/// 70k-edge graph and every parent chain is a shortest path for its
-/// sign. Mirrors ladder.py's _reachable_signs step for step,
-/// including queue order, so witnesses match. `reachable_signs`
-/// runs it forward from a perturbed gene; `preimage` runs it on the
-/// reversed graph out of a readout.
-fn sign_bfs(adj: &Adj, origin: &str, direction: i8, max_hops: usize) -> ParentMap {
+/// Shared traversal: breadth-first over `(node, sign)` states out of
+/// `origin` (starting sign `direction`), following `adj`, up to
+/// `max_hops`, optionally skipping a single directed edge `skip_edge`
+/// without copying the graph. A state is new only the first time that
+/// node is reached with that sign, keeping every parent chain a
+/// shortest path for its sign.
+fn sign_bfs(
+    adj: &Adj,
+    origin: &str,
+    direction: i8,
+    max_hops: usize,
+    skip_edge: Option<(&str, &str)>,
+) -> ParentMap {
     let mut parent: ParentMap = HashMap::new();
     let start_state: State = (origin.to_string(), direction);
     parent.insert(start_state.clone(), None);
     let mut seen: HashSet<State> = HashSet::new();
-    seen.insert(start_state.clone());
+    seen.insert(start_state);
     let mut frontier: VecDeque<(String, i8, usize)> = VecDeque::new();
     frontier.push_back((origin.to_string(), direction, 0));
 
@@ -95,6 +87,11 @@ fn sign_bfs(adj: &Adj, origin: &str, direction: i8, max_hops: usize) -> ParentMa
         }
         if let Some(outs) = adj.get(&node) {
             for (target, edge_sign, paper) in outs {
+                if let Some((skip_from, skip_to)) = skip_edge {
+                    if node == skip_from && target == skip_to {
+                        continue;
+                    }
+                }
                 let new_sign = sign * edge_sign;
                 let state: State = (target.clone(), new_sign);
                 if !seen.contains(&state) {
@@ -112,15 +109,16 @@ fn sign_bfs(adj: &Adj, origin: &str, direction: i8, max_hops: usize) -> ParentMa
 }
 
 /// All signs by which `start` (set to `direction`) can reach
-/// `readout` within max_hops, with one shortest witness path per sign.
+/// `readout` within `max_hops`, with one shortest witness path per sign.
 fn reachable_signs(
     adj: &Adj,
     start: &str,
     direction: i8,
     readout: &str,
     max_hops: usize,
+    skip_edge: Option<(&str, &str)>,
 ) -> (HashSet<i8>, BTreeMap<i8, Witness>) {
-    let parent = sign_bfs(adj, start, direction, max_hops);
+    let parent = sign_bfs(adj, start, direction, max_hops, skip_edge);
 
     let mut signs: HashSet<i8> = HashSet::new();
     for (node, sign) in parent.keys() {
@@ -145,7 +143,7 @@ fn reachable_signs(
 }
 
 /// A rung-2 prediction.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prediction {
     /// "up" / "down" / "ambiguous" / "no path"
     pub prediction: String,
@@ -155,16 +153,15 @@ pub struct Prediction {
     pub witnesses: BTreeMap<i8, Witness>,
 }
 
-/// Rung 2: set `node` to `direction` (+1 up, −1 down), predict
-/// `readout` within `max_hops`.
-pub fn rung2_predict(
+fn predict_inner(
     adj: &Adj,
     node: &str,
     direction: i8,
     readout: &str,
     max_hops: usize,
+    skip_edge: Option<(&str, &str)>,
 ) -> Prediction {
-    let (signs, witnesses) = reachable_signs(adj, node, direction, readout, max_hops);
+    let (signs, witnesses) = reachable_signs(adj, node, direction, readout, max_hops, skip_edge);
     let prediction = if signs.is_empty() {
         "no path"
     } else if signs == HashSet::from([1]) {
@@ -180,8 +177,20 @@ pub fn rung2_predict(
     Prediction { prediction, signs: sorted, witnesses }
 }
 
+/// Rung 2: set `node` to `direction` (+1 up, −1 down), predict
+/// `readout` within `max_hops`.
+pub fn rung2_predict(
+    adj: &Adj,
+    node: &str,
+    direction: i8,
+    readout: &str,
+    max_hops: usize,
+) -> Prediction {
+    predict_inner(adj, node, direction, readout, max_hops, None)
+}
+
 /// A rung-3 counterfactual result.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counterfactual {
     pub before: Prediction,
     pub after: Prediction,
@@ -191,8 +200,8 @@ pub struct Counterfactual {
     pub verdict: String,
 }
 
-/// Rung 3: the rung-2 prediction with edge `remove` = (from, to)
-/// deleted from an in-memory copy of the graph.
+/// Rung 3: the rung-2 prediction with edge `remove` = `(from, to)`
+/// virtually deleted during traversal (never mutates `adj` or the store).
 pub fn rung3_counterfactual(
     adj: &Adj,
     node: &str,
@@ -201,17 +210,8 @@ pub fn rung3_counterfactual(
     remove: (&str, &str),
     max_hops: usize,
 ) -> Counterfactual {
-    let before = rung2_predict(adj, node, direction, readout, max_hops);
-    let mut pruned: Adj = HashMap::with_capacity(adj.len());
-    for (src, outs) in adj {
-        let kept: Vec<(String, i8, String)> = outs
-            .iter()
-            .filter(|(t, _, _)| (src.as_str(), t.as_str()) != remove)
-            .cloned()
-            .collect();
-        pruned.insert(src.clone(), kept);
-    }
-    let after = rung2_predict(&pruned, node, direction, readout, max_hops);
+    let before = predict_inner(adj, node, direction, readout, max_hops, None);
+    let after = predict_inner(adj, node, direction, readout, max_hops, Some(remove));
     let (b, a) = (before.prediction.as_str(), after.prediction.as_str());
     let verdict = if b != "no path" && a == "no path" {
         "path vanishes"
@@ -233,11 +233,22 @@ pub fn rung3_counterfactual(
     }
 }
 
-/// A witness as a readable chain of genes: start -> ... -> readout.
+/// A witness as a readable chain of genes: `start -> ... -> readout`.
 pub fn format_witness(start: &str, witness: &Witness) -> String {
     let mut genes = vec![start.to_string()];
     genes.extend(witness.iter().map(|(g, _, _)| g.clone()));
     genes.join(" -> ")
+}
+
+/// A witness formatted with per-hop edge signs: `->` for ACTIVATES (+1)
+/// and `-|` for INHIBITS (-1), e.g. `IL4R -> IRS1 -| PTPN1 -| STAT6`.
+pub fn format_signed_witness(start: &str, witness: &Witness) -> String {
+    let mut out = start.to_string();
+    for (gene, sign, _) in witness {
+        let arrow = if *sign < 0 { "-|" } else { "->" };
+        out.push_str(&format!(" {arrow} {gene}"));
+    }
+    out
 }
 
 /// The graph with every edge flipped. Edge signs are unchanged:
@@ -257,11 +268,11 @@ pub fn reverse_adj(adj: &Adj) -> Adj {
 }
 
 /// One gene in a readout's pre-image.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Influence {
     pub gene: String,
     /// Net signs of the gene's paths to the readout, sorted:
-    /// [1] activates only, [-1] inhibits only, [-1, 1] both.
+    /// `[1]` activates only, `[-1]` inhibits only, `[-1, 1]` both.
     pub signs: Vec<i8>,
     /// Shortest distance in hops, over all signs.
     pub distance: usize,
@@ -283,7 +294,7 @@ impl Influence {
 }
 
 /// The pre-image of one readout: every gene that can reach it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preimage {
     pub readout: String,
     /// Influences by gene symbol; the readout itself is excluded.
@@ -316,15 +327,11 @@ pub fn filter_genes(adj: &Adj, keep: &dyn Fn(&str) -> bool) -> Adj {
 /// signed edges within `max_hops`, the net sign(s) of its routes,
 /// its shortest distance, and one shortest witness per sign.
 ///
-/// Computed by running the ladder's (node, sign) BFS (`sign_bfs`)
-/// on the reversed graph out of the readout with starting sign +1:
-/// the accumulated sign at a gene is then the product of the edge
-/// signs along the forward path from that gene to the readout, and
-/// first-visit-per-state keeps each witness shortest for its sign,
-/// exactly as in the forward direction.
+/// Computed by running `sign_bfs` on the reversed graph out of the
+/// readout with starting sign `+1`.
 pub fn preimage(adj: &Adj, readout: &str, max_hops: usize) -> Preimage {
     let radj = reverse_adj(adj);
-    let parent = sign_bfs(&radj, readout, 1, max_hops);
+    let parent = sign_bfs(&radj, readout, 1, max_hops, None);
 
     let mut signs_by_gene: BTreeMap<String, Vec<i8>> = BTreeMap::new();
     for (node, sign) in parent.keys() {

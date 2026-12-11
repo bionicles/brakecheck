@@ -7,8 +7,13 @@ use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::schema::printer::print_schema;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../data/opentargets-full");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo = root.join("../../data/opentargets-full");
+    let base = if repo.exists() {
+        repo
+    } else {
+        root.join("../../../data/opentargets-full")
+    };
     for name in [
         "drug_mechanism_of_action",
         "drug_molecule",

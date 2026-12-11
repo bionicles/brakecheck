@@ -1,31 +1,62 @@
 {
   "format_version": 9,
-  "next_node_id": 7104,
-  "next_rel_id": 70407,
-  "checkpoint_lsn": 12,
-  "commit_ts": 12,
+  "next_node_id": 16270,
+  "next_rel_id": 96488,
+  "checkpoint_lsn": 23,
+  "commit_ts": 29,
   "node_parts": [
     {
-      "path": "nodes/0-262144-3730f4ea7213a845465e3b51c493d0a3.parquet",
+      "path": "nodes/0-262144-83c0d4cbe202cb6796e27a324920e99f.parquet",
       "id_lo": 0,
       "id_hi": 262144,
-      "rows": 7104,
-      "bytes": 102100
+      "rows": 16270,
+      "bytes": 339715
     }
   ],
   "rel_parts": [
     {
-      "path": "relationships/0-262144-d69d6e1c34d0b4ad57443146d82932c5.parquet",
+      "path": "relationships/0-262144-f736f9d9c0d46967909fd26fc5f47c02.parquet",
       "id_lo": 0,
       "id_hi": 262144,
-      "rows": 70407,
-      "bytes": 1847890
+      "rows": 96488,
+      "bytes": 2260920
     }
   ],
-  "bytes_per_node": 13.761676407704067,
-  "bytes_per_rel": 26.124877428803572,
+  "bytes_per_node": 17.06527191716944,
+  "bytes_per_rel": 24.400688065894993,
   "codec": "parquet",
-  "indexes": [],
+  "indexes": [
+    {
+      "name": "claim_text_idx",
+      "label": "Claim",
+      "property": "text"
+    },
+    {
+      "name": "disease_id_idx",
+      "label": "Disease",
+      "property": "id"
+    },
+    {
+      "name": "drug_id_idx",
+      "label": "Drug",
+      "property": "id"
+    },
+    {
+      "name": "drug_name_idx",
+      "label": "Drug",
+      "property": "name"
+    },
+    {
+      "name": "gene_symbol_idx",
+      "label": "Gene",
+      "property": "symbol"
+    },
+    {
+      "name": "paper_pmid_idx",
+      "label": "Paper",
+      "property": "pmid"
+    }
+  ],
   "constraints": [],
   "theater": {
     "databases": {
@@ -42,8 +73,82 @@
         false
       ]
     },
-    "index_details": {},
-    "index_options": {},
+    "index_details": {
+      "claim_text_idx": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Claim"
+        ],
+        "properties": [
+          "text"
+        ],
+        "with_properties": []
+      },
+      "disease_id_idx": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Disease"
+        ],
+        "properties": [
+          "id"
+        ],
+        "with_properties": []
+      },
+      "drug_id_idx": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Drug"
+        ],
+        "properties": [
+          "id"
+        ],
+        "with_properties": []
+      },
+      "drug_name_idx": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Drug"
+        ],
+        "properties": [
+          "name"
+        ],
+        "with_properties": []
+      },
+      "gene_symbol_idx": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Gene"
+        ],
+        "properties": [
+          "symbol"
+        ],
+        "with_properties": []
+      },
+      "paper_pmid_idx": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Paper"
+        ],
+        "properties": [
+          "pmid"
+        ],
+        "with_properties": []
+      }
+    },
+    "index_options": {
+      "claim_text_idx": {},
+      "disease_id_idx": {},
+      "drug_id_idx": {},
+      "drug_name_idx": {},
+      "gene_symbol_idx": {},
+      "paper_pmid_idx": {}
+    },
     "graph_types": {},
     "current_graph_type": {
       "node_types": [],

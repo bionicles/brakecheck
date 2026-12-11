@@ -89,8 +89,18 @@ fn read_rows(path: &PathBuf) -> Result<Vec<Row>, BoxErr> {
     Ok(rows)
 }
 
+fn data_dir() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo = root.join("../../data");
+    if repo.join("opentargets-full").exists() || repo.join("edges.json").exists() {
+        repo
+    } else {
+        root.join("../../../data")
+    }
+}
+
 fn main() -> Result<(), BoxErr> {
-    let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data");
+    let data_dir = data_dir();
     let ot_dir = data_dir.join("opentargets-full");
     let pq = |name: &str| ot_dir.join(name).join("00000000.parquet");
 
@@ -140,7 +150,6 @@ fn main() -> Result<(), BoxErr> {
     let mut expansions_no_targets = 0usize;
     let mut target_hits = 0usize;
     let mut target_absent = 0usize; // ensembl id not in the target dataset at all
-    let mut target_nosym = 0usize; // in the dataset but no approved symbol
     let mut unmappable_ids: BTreeSet<String> = BTreeSet::new();
     let mut null_mechanism = 0usize;
     let mut null_action = 0usize;
@@ -216,9 +225,7 @@ fn main() -> Result<(), BoxErr> {
         .map(|s| Box::leak(s.into_boxed_str()) as &str)
         .collect();
     let absent_exact = unmappable_ids.iter().filter(|id| !present_ids.contains(id.as_str())).count();
-    let nosym_exact = unmappable_ids.len() - absent_exact;
-    target_nosym = nosym_exact;
-    target_absent = target_absent - 0; // occurrences tally stays as counted
+    let target_nosym = unmappable_ids.len() - absent_exact;
     println!(
         "mechanism expansion: {} row x drug expansions; {} dropped (no targets listed); \
          {} target references mapped, {} unmappable occurrences ({} distinct ids: {} absent from \
@@ -564,7 +571,7 @@ fn main() -> Result<(), BoxErr> {
     let mut warned_in_layer = 0usize;
     let mut blackbox_in_layer = 0usize;
     for (chembl, ws) in warnings_by_drug.iter_mut() {
-        ws.sort_by(|a, b| a.to_string().cmp(&b.to_string()));
+        ws.sort_by_key(|a| a.to_string());
         ws.dedup();
         let has_bb = ws.iter().any(|w| {
             w.get("warningType").and_then(|v| v.as_str()) == Some("Black Box Warning")

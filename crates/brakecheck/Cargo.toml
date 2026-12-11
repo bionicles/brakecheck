@@ -2,13 +2,44 @@
 name = "brakecheck"
 version = "0.1.0"
 edition = "2021"
-description = "BrakeCheck library: a signed gene network in Relate, three questions, and a causation ladder (Rust port of the Python prototype)"
+rust-version = "1.99"
+description = "BrakeCheck library: signed gene-network traversal, mechanism claim verification, causal intervention ladder, and drug safety/influence analysis on Relate"
 license = "MIT"
 
+[features]
+default = []
+# Enable the Open Targets bulk Parquet converter binaries (src/bin/ot_*.rs).
+ot-convert = ["dep:arrow", "dep:parquet"]
+
 [dependencies]
-arrow = "60"
-parquet = "60"
+arrow = { version = "60", optional = true }
+parquet = { version = "60", optional = true }
 relate = "=1.6.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
+
+[[bin]]
+name = "ot_aliases"
+path = "src/bin/ot_aliases.rs"
+required-features = ["ot-convert"]
+
+[[bin]]
+name = "ot_expr_dice"
+path = "src/bin/ot_expr_dice.rs"
+required-features = ["ot-convert"]
+
+[[bin]]
+name = "ot_expr_sample"
+path = "src/bin/ot_expr_sample.rs"
+required-features = ["ot-convert"]
+
+[[bin]]
+name = "ot_mechanisms_full"
+path = "src/bin/ot_mechanisms_full.rs"
+required-features = ["ot-convert"]
+
+[[bin]]
+name = "ot_schema"
+path = "src/bin/ot_schema.rs"
+required-features = ["ot-convert"]

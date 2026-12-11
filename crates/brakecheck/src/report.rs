@@ -35,18 +35,21 @@
 //! nodes it holds against the full set. The drug pictures show
 //! only the drug-path subgraph, and say so.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+
+use serde::{Deserialize, Serialize};
 
 use crate::ladder::{format_witness, Influence, Preimage, Witness};
 use crate::queries::DrugTargetAction;
 use crate::tissue::TissueMap;
+use crate::warnings::{DrugWarning, WarningsMap};
 use crate::Result;
 
 /// Provenance stamp for a run: what produced this folder, from
 /// what data, when. Makes the folder self-describing out of
 /// context.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provenance {
     /// Run time as YYYYMMDD-HHMMSS (UTC).
     pub generated_stamp: String,
@@ -80,17 +83,20 @@ pub struct Provenance {
 /// reproduce.sh pins. The store itself does not record what
 /// built it, so this is the best identifier available at run
 /// time, and the script's comments say which kind it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DrugSource {
     /// An Open Targets release the drug layer was pulled from.
     Release(String),
-    /// The filed mechanisms file as it stood at run time,
-    /// identified by its own SHA-256.
+    /// The filed demo mechanisms file (`data/opentargets_drug_mechanisms.json`)
+    /// as it stood at run time, identified by its own SHA-256.
     MechanismsFile { sha256: String },
+    /// The filed full mechanisms file (`data/opentargets_mechanisms_full.json`)
+    /// as it stood at run time, identified by its own SHA-256.
+    FullMechanismsFile { sha256: String },
 }
 
 /// Tissue sidecar state, stamped into the provenance header.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TissueStamp {
     /// No sidecar next to the data; the run has no tissue data.
     Absent,
@@ -128,16 +134,38 @@ fn footer() -> String {
 }
 
 /// The sign of a drug's action on its target, from the Open
-/// Targets action type filed on the TARGETS edge: -1 pushes the
-/// target down (inhibitor, antagonist, blocker), +1 pushes it up
-/// (agonist, activator), 0 means the action text names neither and
-/// no net effect is called.
+/// Targets action type filed on the TARGETS edge:
+/// - `-1` pushes target activity down (inhibitor, antagonist,
+///   inverse agonist, blocker, negative modulator / NAM, degrader,
+///   disrupting agent, proteolytic / hydrolytic enzyme),
+/// - `+1` pushes target activity up (agonist, partial agonist,
+///   activator, positive modulator / PAM, channel opener, exogenous
+///   protein / gene replacement),
+/// - `0` means the action text names no directional effect
+///   (binding agent, modulator, cross-linking agent, substrate, etc.).
 pub fn action_sign(action: Option<&str>) -> i8 {
     let Some(a) = action else { return 0 };
     let a = a.to_ascii_uppercase();
-    if a.contains("INHIBIT") || a.contains("ANTAGONIST") || a.contains("BLOCKER") {
+    // Check INVERSE AGONIST before AGONIST: an inverse agonist suppresses
+    // constitutive target activity (-1), opposite to an agonist (+1).
+    if a.contains("INVERSE AGONIST")
+        || a.contains("INHIBIT")
+        || a.contains("ANTAGONIST")
+        || a.contains("BLOCKER")
+        || a.contains("NEGATIVE")
+        || a.contains("DEGRADER")
+        || a.contains("DISRUPTING")
+        || a.contains("PROTEOLYTIC")
+        || a.contains("HYDROLYTIC")
+    {
         -1
-    } else if a.contains("AGONIST") || a.contains("ACTIVATOR") || a.contains("POSITIVE") {
+    } else if a.contains("AGONIST")
+        || a.contains("ACTIVATOR")
+        || a.contains("POSITIVE")
+        || a.contains("OPENER")
+        || a.contains("EXOGENOUS PROTEIN")
+        || a.contains("EXOGENOUS GENE")
+    {
         1
     } else {
         0
@@ -146,7 +174,7 @@ pub fn action_sign(action: Option<&str>) -> i8 {
 
 /// One drug path: drug -> target -> ... -> readout along one
 /// shortest witness for one sign.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrugPath {
     pub drug: String,
     pub target: String,
@@ -420,10 +448,31 @@ pub fn drugs_markdown(
     prov: &Provenance,
     tissue: Option<&TissueMap>,
 ) -> String {
+    drugs_markdown_with_warnings(pre, drug_paths, max_hops, prov, tissue, None)
+}
+
+/// Same as [`drugs_markdown`], additionally annotating drugs that
+/// carry FDA Black Box Warnings or market-withdrawal notices from
+/// `opentargets_drug_warnings.json`.
+pub fn drugs_markdown_with_warnings(
+    pre: &Preimage,
+    drug_paths: &[DrugPath],
+    max_hops: usize,
+    prov: &Provenance,
+    tissue: Option<&TissueMap>,
+    warnings: Option<&BTreeMap<String, Vec<DrugWarning>>>,
+) -> String {
     let readout = &pre.readout;
     let n_drugs: BTreeSet<&str> = drug_paths.iter().map(|p| p.drug.as_str()).collect();
     let n_pairs: BTreeSet<(&str, &str)> =
         drug_paths.iter().map(|p| (p.drug.as_str(), p.target.as_str())).collect();
+    let badge_for = |drug: &str| -> String {
+        warnings
+            .and_then(|w| w.get(drug))
+            .and_then(|ws| WarningsMap::severity_badge(ws))
+            .map(|b| format!(" [{b}]"))
+            .unwrap_or_default()
+    };
     // Direct paths (distance 0: the drug targets the readout
     // itself) are reported in their own section first and are
     // NOT folded into the walked-route grouping below: the
@@ -435,6 +484,21 @@ pub fn drugs_markdown(
         drug_paths.iter().filter(|p| p.target_distance > 0).collect();
     let n_direct_drugs: BTreeSet<&str> =
         direct_paths.iter().map(|p| p.drug.as_str()).collect();
+
+    // Precompute tissue-completeness once per unique gene chain so the
+    // per-distance and per-tissue sections run in O(unique_chains) instead
+    // of recomputing set intersections for every (tissue, drug_path) pair.
+    let tissue_cache: HashMap<Vec<String>, Vec<String>> = match tissue {
+        Some(t) => {
+            let mut cache: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+            for p in drug_paths {
+                let genes = p.genes();
+                cache.entry(genes).or_insert_with_key(|g| t.complete_tissues(g));
+            }
+            cache
+        }
+        None => HashMap::new(),
+    };
 
     let mut s = String::new();
     s.push_str(&format!("# BrakeCheck drug layer: drugs that can reach {readout}\n\n"));
@@ -468,11 +532,12 @@ pub fn drugs_markdown(
             counts
         };
         for (drug, paths) in paths_by_drug(&direct_paths) {
+            let badge = badge_for(&drug);
             for p in paths {
                 let action = p.action.as_deref().unwrap_or("action not filed");
                 let mech = p.mechanism.as_deref().unwrap_or("mechanism not filed");
                 s.push_str(&format!(
-                    "- {drug} -> {readout} (action on target: {action}, \"{mech}\"): {}\n",
+                    "- {drug}{badge} -> {readout} (action on target: {action}, \"{mech}\"): {}\n",
                     effect_word(p.net_effect()),
                 ));
             }
@@ -484,6 +549,52 @@ pub fn drugs_markdown(
             }
         }
         s.push('\n');
+    }
+
+    // --- Safety warnings summary (only emitted when warnings sidecar matches >= 1 hit)
+    if let Some(wmap) = warnings {
+        let mut withdrawn_drugs: Vec<&str> = Vec::new();
+        let mut blackbox_drugs: Vec<&str> = Vec::new();
+        for &d in &n_drugs {
+            if let Some(ws) = wmap.get(d) {
+                if ws.iter().any(DrugWarning::is_withdrawn) {
+                    withdrawn_drugs.push(d);
+                }
+                if ws.iter().any(DrugWarning::is_black_box) {
+                    blackbox_drugs.push(d);
+                }
+            }
+        }
+        if !withdrawn_drugs.is_empty() || !blackbox_drugs.is_empty() {
+            s.push_str("## Safety warnings (Open Targets drug_warning sidecar)\n\n");
+            s.push_str(&format!(
+                "Among the {} drugs reaching {readout}, {} carry a market **Withdrawn** notice \
+                 and {} carry an FDA **Black Box Warning** (flagged inline below).\n\n",
+                n_drugs.len(),
+                withdrawn_drugs.len(),
+                blackbox_drugs.len(),
+            ));
+            let direct_warned: Vec<&str> = n_direct_drugs
+                .iter()
+                .copied()
+                .filter(|d| wmap.contains_key(*d))
+                .collect();
+            if !direct_warned.is_empty() {
+                s.push_str("Direct hits carrying warnings:\n\n");
+                for d in direct_warned {
+                    if let Some(ws) = wmap.get(d) {
+                        let details: Vec<String> = ws.iter().take(3).map(DrugWarning::format_short).collect();
+                        let more = if ws.len() > 3 {
+                            format!(" (+{} more)", ws.len() - 3)
+                        } else {
+                            String::new()
+                        };
+                        s.push_str(&format!("- {d}: {}{more}\n", details.join("; ")));
+                    }
+                }
+                s.push('\n');
+            }
+        }
     }
 
     // --- Conflicts view: walked routes only, grouped by net
@@ -571,8 +682,9 @@ pub fn drugs_markdown(
             let first = paths[0];
             let action = first.action.as_deref().unwrap_or("action not filed");
             let mech = first.mechanism.as_deref().unwrap_or("mechanism not filed");
+            let badge = badge_for(drug);
             s.push_str(&format!(
-                "- {drug} -> {target} (action on target: {action}, \"{mech}\")\n"
+                "- {drug}{badge} -> {target} (action on target: {action}, \"{mech}\")\n"
             ));
             for p in paths {
                 s.push_str(&format!(
@@ -581,8 +693,11 @@ pub fn drugs_markdown(
                     sign_arrow(p.path_sign),
                     effect_word(p.net_effect()),
                 ));
-                if let Some(t) = tissue {
-                    let complete = t.complete_tissues(&p.genes());
+                if tissue.is_some() {
+                    let complete = tissue_cache
+                        .get(&p.genes())
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
                     if complete.is_empty() {
                         s.push_str("    - tissue-complete in: no tissue in the sidecar\n");
                     } else {
@@ -599,30 +714,34 @@ pub fn drugs_markdown(
 
     // --- The same paths grouped by tissue: a path appears
     // under every tissue where every gene on it is expressed.
-    if let Some(t) = tissue {
+    if tissue.is_some() {
         s.push_str("## Drug paths grouped by tissue\n\n");
         s.push_str(
             "A drug path appears under each tissue where every gene on the \
              path is expressed (the route is tissue-complete there).\n\n",
         );
-        let mut any = false;
-        for name in t.all_tissues() {
-            let complete_here: Vec<&DrugPath> = drug_paths
-                .iter()
-                .filter(|p| t.complete_tissues(&p.genes()).contains(&name))
-                .collect();
-            if complete_here.is_empty() {
-                continue;
+        let mut by_tissue: BTreeMap<&str, Vec<&DrugPath>> = BTreeMap::new();
+        for p in drug_paths {
+            if let Some(complete) = tissue_cache.get(&p.genes()) {
+                for name in complete {
+                    by_tissue.entry(name.as_str()).or_default().push(p);
+                }
             }
-            any = true;
-            s.push_str(&format!("### {name}\n\n"));
-            for p in complete_here {
-                s.push_str(&format!("- {} ({})\n", compact_path_line(p), effect_word(p.net_effect())));
-            }
-            s.push('\n');
         }
-        if !any {
+        if by_tissue.is_empty() {
             s.push_str("No drug path is complete in any tissue in the sidecar.\n\n");
+        } else {
+            for (name, complete_here) in by_tissue {
+                s.push_str(&format!("### {name}\n\n"));
+                for p in complete_here {
+                    s.push_str(&format!(
+                        "- {} ({})\n",
+                        compact_path_line(p),
+                        effect_word(p.net_effect())
+                    ));
+                }
+                s.push('\n');
+            }
         }
     }
 
@@ -659,6 +778,10 @@ pub fn paths_genes_tsv(pre: &Preimage) -> String {
     s
 }
 
+fn tsv_cell(text: &str) -> String {
+    text.replace(['\t', '\r', '\n'], " ")
+}
+
 /// The drug paths as TSV: one row per drug path. TSV over JSON
 /// because the rows are flat scalars plus two list fields that
 /// join cleanly (genes with ">", hop signs with ","), so the file
@@ -684,14 +807,14 @@ pub fn paths_tsv(drug_paths: &[DrugPath]) -> String {
             p.witness.iter().map(|(_, sign, _)| sign_arrow(*sign).to_string()).collect();
         s.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-            p.drug,
-            p.target,
-            p.action.as_deref().unwrap_or(""),
-            p.mechanism.as_deref().unwrap_or(""),
+            tsv_cell(&p.drug),
+            tsv_cell(&p.target),
+            tsv_cell(p.action.as_deref().unwrap_or("")),
+            tsv_cell(p.mechanism.as_deref().unwrap_or("")),
             p.target_distance,
             sign_arrow(p.path_sign),
             net,
-            p.genes().join(">"),
+            tsv_cell(&p.genes().join(">")),
             hop_signs.join(","),
         ));
     }
@@ -744,6 +867,10 @@ fn build_subgraph(pre: &Preimage, drug_paths: &[DrugPath]) -> Subgraph {
     Subgraph { layers, kinds, edges: edge_set.into_iter().collect() }
 }
 
+fn dot_escape(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 /// The drug-path subgraph as Graphviz DOT. Arrowheads follow the
 /// house style: normal = activates, tee (blunt) = inhibits.
 pub fn subgraph_drugs_dot(pre: &Preimage, drug_paths: &[DrugPath]) -> String {
@@ -760,7 +887,7 @@ pub fn subgraph_drugs_dot(pre: &Preimage, drug_paths: &[DrugPath]) -> String {
             "readout" => "doublecircle",
             _ => "ellipse",
         };
-        s.push_str(&format!("  \"{node}\" [shape={shape}];\n"));
+        s.push_str(&format!("  \"{}\" [shape={shape}];\n", dot_escape(node)));
     }
     for (from, to, sign, is_drug, label) in &sub.edges {
         let arrow = if *sign < 0 { "tee" } else { "normal" };
@@ -768,10 +895,12 @@ pub fn subgraph_drugs_dot(pre: &Preimage, drug_paths: &[DrugPath]) -> String {
         let label = if label.is_empty() {
             String::new()
         } else {
-            format!(", label=\"{label}\"")
+            format!(", label=\"{}\"", dot_escape(label))
         };
         s.push_str(&format!(
-            "  \"{from}\" -> \"{to}\" [arrowhead={arrow}{style}{label}];\n"
+            "  \"{}\" -> \"{}\" [arrowhead={arrow}{style}{label}];\n",
+            dot_escape(from),
+            dot_escape(to),
         ));
     }
     s.push_str("}\n");
@@ -851,11 +980,24 @@ pub fn subgraph_drugs_html(pre: &Preimage, drug_paths: &[DrugPath]) -> String {
         let (x2, y2) = centers[to];
         let marker = if *sign < 0 { "blunt" } else { "arrow" };
         let dash = if *is_drug { " stroke-dasharray=\"5,4\"" } else { "" };
-        svg.push_str(&format!(
-            "<line x1=\"{:.0}\" y1=\"{y1:.0}\" x2=\"{:.0}\" y2=\"{y2:.0}\" stroke=\"#333\" stroke-width=\"1.4\"{dash} marker-end=\"url(#{marker})\"/>\n",
-            x1 + node_w / 2.0,
-            x2 - node_w / 2.0,
-        ));
+        if x1 < x2 {
+            svg.push_str(&format!(
+                "<line x1=\"{:.0}\" y1=\"{y1:.0}\" x2=\"{:.0}\" y2=\"{y2:.0}\" stroke=\"#333\" stroke-width=\"1.4\"{dash} marker-end=\"url(#{marker})\"/>\n",
+                x1 + node_w / 2.0,
+                x2 - node_w / 2.0,
+            ));
+        } else {
+            // Same-layer or backward edge: draw a gentle arc instead of crossing backward through boxes.
+            let sx = x1;
+            let sy = if y2 >= y1 { y1 + node_h / 2.0 } else { y1 - node_h / 2.0 };
+            let ex = x2;
+            let ey = if y2 >= y1 { y2 - node_h / 2.0 } else { y2 + node_h / 2.0 };
+            let cx = (sx + ex) / 2.0 + 36.0;
+            let cy = (sy + ey) / 2.0;
+            svg.push_str(&format!(
+                "<path d=\"M{sx:.0},{sy:.0} Q{cx:.0},{cy:.0} {ex:.0},{ey:.0}\" fill=\"none\" stroke=\"#333\" stroke-width=\"1.4\"{dash} marker-end=\"url(#{marker})\"/>\n"
+            ));
+        }
     }
     for (node, kind) in &sub.kinds {
         let (x, y) = centers[node];
@@ -1184,8 +1326,13 @@ pub fn reproduce_script(pre: &Preimage, max_hops: usize, prov: &Provenance) -> S
         TissueStamp::Present { filter, .. } => filter.as_deref(),
         TissueStamp::Absent => None,
     };
-    let mechanisms_sha256 = match &prov.drug_source {
-        Some(DrugSource::MechanismsFile { sha256 }) => Some(sha256.as_str()),
+    let mechanisms_pin: Option<(&str, &str)> = match &prov.drug_source {
+        Some(DrugSource::MechanismsFile { sha256 }) => {
+            Some(("data/opentargets_drug_mechanisms.json", sha256.as_str()))
+        }
+        Some(DrugSource::FullMechanismsFile { sha256 }) => {
+            Some(("data/opentargets_mechanisms_full.json", sha256.as_str()))
+        }
         _ => None,
     };
 
@@ -1227,10 +1374,11 @@ pub fn reproduce_script(pre: &Preimage, max_hops: usize, prov: &Provenance) -> S
         Some(DrugSource::Release(release)) => {
             s.push_str(&format!("OT_RELEASE=\"{release}\"\n"));
         }
-        Some(DrugSource::MechanismsFile { sha256 }) => {
+        Some(DrugSource::MechanismsFile { sha256 })
+        | Some(DrugSource::FullMechanismsFile { sha256 }) => {
             s.push_str(
-                "# The drug layer is not an Open Targets release pull; it is the\n\
-                 # filed mechanisms file, pinned here by its own hash.\n",
+                "# The drug layer is pinned here by the SHA-256 of the filed\n\
+                 # mechanisms file that matches the store counts.\n",
             );
             s.push_str(&format!("MECHANISMS_SHA256=\"{sha256}\"\n"));
         }
@@ -1252,14 +1400,22 @@ pub fn reproduce_script(pre: &Preimage, max_hops: usize, prov: &Provenance) -> S
     );
     match prov.drug_layer {
         Some((drugs, diseases)) => {
+            let load_cmd = match &prov.drug_source {
+                Some(DrugSource::FullMechanismsFile { .. }) => {
+                    "brakecheck-cli load --mechanisms data/opentargets_mechanisms_full.json --diseases data/opentargets_diseases_full.json"
+                }
+                _ => "brakecheck-cli load",
+            };
+            let mech_name = mechanisms_pin
+                .map(|(p, _)| p)
+                .unwrap_or("data/opentargets_drug_mechanisms.json");
             s.push_str(&format!(
                 "# 2. Rebuild the store this run read: store/ from data/edges.json\n\
-                 #    plus the drug layer from data/opentargets_drug_mechanisms.json\n\
-                 #    (load's default mechanisms file). The store this run read held\n\
-                 #    {drugs} drugs and {diseases} diseases (manifest.json, inputs.store);\n\
-                 #    if your store was built from a different mechanisms file, pass it\n\
-                 #    here with --mechanisms so the rebuilt store matches those counts.\n\
-                 brakecheck-cli load\n\n"
+                 #    plus the drug layer from {mech_name}.\n\
+                 #    The store this run read held {drugs} drugs and {diseases} diseases\n\
+                 #    (manifest.json, inputs.store); if your store was built from a\n\
+                 #    different mechanisms file, pass it here with --mechanisms.\n\
+                 {load_cmd}\n\n"
             ));
         }
         None => {
@@ -1282,14 +1438,14 @@ pub fn reproduce_script(pre: &Preimage, max_hops: usize, prov: &Provenance) -> S
          \x20   exit 1\n\
          fi\n",
     );
-    if mechanisms_sha256.is_some() {
-        s.push_str(
-            "mechanisms_actual=$(sha256sum data/opentargets_drug_mechanisms.json | cut -d' ' -f1)\n\
+    if let Some((mech_path, _)) = mechanisms_pin {
+        s.push_str(&format!(
+            "mechanisms_actual=$(sha256sum {mech_path} | cut -d' ' -f1)\n\
              if [ \"$mechanisms_actual\" != \"$MECHANISMS_SHA256\" ]; then\n\
-             \x20   echo \"SOURCE DATA HAS MOVED: data/opentargets_drug_mechanisms.json hashes to $mechanisms_actual, not the pinned $MECHANISMS_SHA256. The source data has moved since the original run and the reproduction will differ. Stopping before the analysis.\" >&2\n\
+             \x20   echo \"SOURCE DATA HAS MOVED: {mech_path} hashes to $mechanisms_actual, not the pinned $MECHANISMS_SHA256. The source data has moved since the original run and the reproduction will differ. Stopping before the analysis.\" >&2\n\
              \x20   exit 1\n\
-             fi\n",
-        );
+             fi\n"
+        ));
     }
     s.push('\n');
 
@@ -1303,7 +1459,8 @@ pub fn reproduce_script(pre: &Preimage, max_hops: usize, prov: &Provenance) -> S
     let mut cmd = format!("brakecheck-cli influence --readout {readout} --max-hops {max_hops}");
     if let Some(name) = tissue_filter {
         if name.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
-            cmd.push_str(&format!(" --tissue '{name}'"));
+            let escaped = name.replace('\'', "'\\''");
+            cmd.push_str(&format!(" --tissue '{escaped}'"));
         } else {
             cmd.push_str(&format!(" --tissue {name}"));
         }
@@ -1339,6 +1496,20 @@ pub fn write_artifacts(
     prov: &Provenance,
     tissue: Option<&TissueMap>,
 ) -> Result<Vec<String>> {
+    write_artifacts_with_warnings(dir, pre, drug_paths, max_hops, prov, tissue, None)
+}
+
+/// Same as [`write_artifacts`], additionally passing per-drug regulatory
+/// safety warnings (`drug_name -> Vec<DrugWarning>`) to annotate `drugs.md`.
+pub fn write_artifacts_with_warnings(
+    dir: &Path,
+    pre: &Preimage,
+    drug_paths: Option<&[DrugPath]>,
+    max_hops: usize,
+    prov: &Provenance,
+    tissue: Option<&TissueMap>,
+    warnings: Option<&BTreeMap<String, Vec<DrugWarning>>>,
+) -> Result<Vec<String>> {
     std::fs::create_dir_all(dir)?;
     let mut written: Vec<String> = Vec::new();
     let put = |name: &str, text: String, written: &mut Vec<String>| -> Result<()> {
@@ -1350,7 +1521,11 @@ pub fn write_artifacts(
     put("paths_genes.tsv", paths_genes_tsv(pre), &mut written)?;
     put("subgraph_paths.html", subgraph_paths_html(pre), &mut written)?;
     if let Some(paths) = drug_paths {
-        put("drugs.md", drugs_markdown(pre, paths, max_hops, prov, tissue), &mut written)?;
+        put(
+            "drugs.md",
+            drugs_markdown_with_warnings(pre, paths, max_hops, prov, tissue, warnings),
+            &mut written,
+        )?;
         put("paths.tsv", paths_tsv(paths), &mut written)?;
         put("subgraph_drugs.html", subgraph_drugs_html(pre, paths), &mut written)?;
         put("subgraph_drugs.dot", subgraph_drugs_dot(pre, paths), &mut written)?;

@@ -725,4 +725,78 @@ fn toy_reproduce_script_pins_versions_and_carries_flags() {
         TissueStamp::Present { genes: 9, tissues: 2, filter: Some("liver".to_string()) };
     let sh4 = report::reproduce_script(&pre, ladder::MAX_HOPS, &prov4);
     assert!(sh4.contains("--tissue liver"), "tissue flag: {sh4}");
+
+    // Full-layer source pins opentargets_mechanisms_full.json and diseases_full.json.
+    let mut prov5 = toy_provenance(Some((7464, 1074)));
+    prov5.drug_source = Some(DrugSource::FullMechanismsFile {
+        sha256: "fullmechhash".to_string(),
+    });
+    let sh5 = report::reproduce_script(&pre, ladder::MAX_HOPS, &prov5);
+    assert!(sh5.contains("opentargets_mechanisms_full.json"), "full mech pin: {sh5}");
+    assert!(sh5.contains("opentargets_diseases_full.json"), "full disease flag: {sh5}");
+}
+
+#[test]
+fn action_sign_handles_inverse_agonists_and_all_ot_classes() {
+    // Critical pharmacology regression: INVERSE AGONIST suppresses target (-1), never +1.
+    assert_eq!(report::action_sign(Some("INVERSE AGONIST")), -1);
+    assert_eq!(report::action_sign(Some("INHIBITOR")), -1);
+    assert_eq!(report::action_sign(Some("ANTAGONIST")), -1);
+    assert_eq!(report::action_sign(Some("ALLOSTERIC ANTAGONIST")), -1);
+    assert_eq!(report::action_sign(Some("BLOCKER")), -1);
+    assert_eq!(report::action_sign(Some("NEGATIVE ALLOSTERIC MODULATOR")), -1);
+    assert_eq!(report::action_sign(Some("NEGATIVE MODULATOR")), -1);
+    assert_eq!(report::action_sign(Some("GENE EDITING NEGATIVE MODULATOR")), -1);
+    assert_eq!(report::action_sign(Some("DEGRADER")), -1);
+    assert_eq!(report::action_sign(Some("DISRUPTING AGENT")), -1);
+    assert_eq!(report::action_sign(Some("PROTEOLYTIC ENZYME")), -1);
+    assert_eq!(report::action_sign(Some("HYDROLYTIC ENZYME")), -1);
+
+    assert_eq!(report::action_sign(Some("AGONIST")), 1);
+    assert_eq!(report::action_sign(Some("PARTIAL AGONIST")), 1);
+    assert_eq!(report::action_sign(Some("ACTIVATOR")), 1);
+    assert_eq!(report::action_sign(Some("POSITIVE ALLOSTERIC MODULATOR")), 1);
+    assert_eq!(report::action_sign(Some("POSITIVE MODULATOR")), 1);
+    assert_eq!(report::action_sign(Some("OPENER")), 1);
+    assert_eq!(report::action_sign(Some("EXOGENOUS PROTEIN")), 1);
+    assert_eq!(report::action_sign(Some("EXOGENOUS GENE")), 1);
+
+    assert_eq!(report::action_sign(Some("BINDING AGENT")), 0);
+    assert_eq!(report::action_sign(Some("MODULATOR")), 0);
+    assert_eq!(report::action_sign(Some("OTHER")), 0);
+    assert_eq!(report::action_sign(None), 0);
+}
+
+#[test]
+fn drugs_markdown_surfaces_safety_warnings() {
+    let pre = ladder::preimage(&toy(), "R", ladder::MAX_HOPS);
+    let paths = report::build_drug_paths(&pre, &toy_actions_with_direct());
+    let prov = toy_provenance(Some((5, 0)));
+
+    let mut warnings = std::collections::BTreeMap::new();
+    warnings.insert(
+        "DRUGD".to_string(),
+        vec![brakecheck::warnings::DrugWarning {
+            warning_type: Some("Withdrawn".into()),
+            description: Some("severe rhabdomyolysis".into()),
+            toxicity_class: Some("musculoskeletal toxicity".into()),
+            country: Some("Worldwide".into()),
+            efo_term: None,
+            efo_id: None,
+            year: Some(2001),
+            references: Vec::new(),
+        }],
+    );
+
+    let md = report::drugs_markdown_with_warnings(
+        &pre,
+        &paths,
+        ladder::MAX_HOPS,
+        &prov,
+        None,
+        Some(&warnings),
+    );
+    assert!(md.contains("DRUGD [WITHDRAWN] -> R"), "inline badge missing:\n{md}");
+    assert!(md.contains("## Safety warnings"), "summary section missing:\n{md}");
+    assert!(md.contains("severe rhabdomyolysis"), "warning detail missing:\n{md}");
 }

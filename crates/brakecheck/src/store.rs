@@ -1,22 +1,22 @@
-//! Store loading (port of load_store.py + add_drugs.py).
+//! Persistent Relate directory store: schema indexes, loading the
+//! signed gene network, and attaching the Open Targets drug layer.
 //!
-//! The store is a persistent Relate directory store. Loading mirrors
-//! the Python transaction pattern: where the Python client grouped
-//! writes with `conn.autocommit = False` … `conn.commit()`, the Rust
-//! crate has an explicit transaction API, `conn.begin()` …
-//! `conn.commit()`. Cypher `BEGIN`/`COMMIT` statements are never used
-//! (a parse error on the Python binding, per SPIKE.md).
+//! Writes are grouped with the Relate connection's explicit
+//! transaction calls (`conn.begin()` … `conn.commit()`) and batched
+//! via `UNWIND` over indexed lookup keys.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use relate::{Connection, Database, QueryResult, Value};
+use serde::{Deserialize, Serialize};
 
 use crate::omnipath::EdgeFile;
 use crate::opentargets::MechanismsFile;
 use crate::Result;
 
-const CHUNK: usize = 10_000;
+const BATCH: usize = 1_000;
+const TX_BATCHES: usize = 10;
 
 /// Open (creating if needed) the directory store at `path`.
 pub fn open_store(path: &Path) -> Result<Database> {
@@ -39,8 +39,32 @@ pub fn str_value(v: &str) -> Value {
     Value::String(v.into())
 }
 
-/// Result rows as name -> value maps (the Python rows were dicts
-/// keyed by column name; the Rust rows are positional).
+fn map_value(pairs: Vec<(&str, Value)>) -> Value {
+    let m: relate::ValueMap = pairs
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    Value::Map(std::sync::Arc::new(m))
+}
+
+/// Create the store's RANGE indexes if they do not already exist.
+/// Safe to call repeatedly; makes both loading and Cypher lookups
+/// indexed rather than full label scans.
+pub fn ensure_indexes(conn: &mut Connection) -> Result<()> {
+    for stmt in [
+        "CREATE INDEX gene_symbol_idx IF NOT EXISTS FOR (g:Gene) ON (g.symbol)",
+        "CREATE INDEX drug_id_idx IF NOT EXISTS FOR (d:Drug) ON (d.id)",
+        "CREATE INDEX drug_name_idx IF NOT EXISTS FOR (d:Drug) ON (d.name)",
+        "CREATE INDEX disease_id_idx IF NOT EXISTS FOR (x:Disease) ON (x.id)",
+        "CREATE INDEX claim_text_idx IF NOT EXISTS FOR (c:Claim) ON (c.text)",
+        "CREATE INDEX paper_pmid_idx IF NOT EXISTS FOR (p:Paper) ON (p.pmid)",
+    ] {
+        conn.query(stmt)?;
+    }
+    Ok(())
+}
+
+/// Result rows as name -> value maps.
 pub fn rows_as_maps(res: &QueryResult) -> Vec<HashMap<String, Value>> {
     let cols = &res.header.columns;
     res.rows
@@ -69,8 +93,7 @@ pub fn value_as_int(v: &Value) -> Option<i64> {
 }
 
 /// A list-of-strings column (hops / rels / papers in Q1). Null
-/// elements become empty strings, as a missing paper in the Python
-/// row would surface in its assertion, not silently pass.
+/// elements become empty strings so missing properties surface loudly.
 pub fn value_as_string_list(v: &Value) -> Vec<String> {
     match v {
         Value::List(items) => items
@@ -81,7 +104,7 @@ pub fn value_as_string_list(v: &Value) -> Vec<String> {
     }
 }
 
-/// Readable rendering of a result value for the `query` escape hatch.
+/// Readable rendering of a result value for the `query` subcommand.
 pub fn format_value(v: &Value) -> String {
     match v {
         Value::List(items) => {
@@ -106,8 +129,30 @@ pub fn format_value(v: &Value) -> String {
     }
 }
 
+/// Convert a Relate `Value` into a `serde_json::Value` for `--json` output.
+pub fn value_to_json(v: &Value) -> serde_json::Value {
+    match v {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(b) => serde_json::Value::Bool(*b),
+        Value::Int(i) => serde_json::json!(i),
+        Value::Float(f) => serde_json::json!(f),
+        Value::String(s) => serde_json::Value::String(s.to_string()),
+        Value::List(items) => {
+            serde_json::Value::Array(items.iter().map(value_to_json).collect())
+        }
+        Value::Map(m) => {
+            let obj = m
+                .iter()
+                .map(|(k, val)| (k.clone(), value_to_json(val)))
+                .collect();
+            serde_json::Value::Object(obj)
+        }
+        other => serde_json::Value::String(format_value(other)),
+    }
+}
+
 /// What a store load produced, counted back from the store itself.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadCounts {
     pub genes: i64,
     pub edges: i64,
@@ -130,8 +175,36 @@ fn count(conn: &mut Connection, cypher: &str) -> Result<i64> {
         .unwrap_or(0))
 }
 
+fn exec_batched(
+    conn: &mut Connection,
+    cypher: &str,
+    items: Vec<Value>,
+) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let chunks: Vec<&[Value]> = items.chunks(BATCH).collect();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        if idx % TX_BATCHES == 0 {
+            conn.begin()?;
+        }
+        let res = conn.query_with_params(
+            cypher,
+            params(vec![("rows", Value::List(chunk.to_vec().into()))]),
+        );
+        if let Err(e) = res {
+            let _ = conn.rollback();
+            return Err(e.into());
+        }
+        if (idx + 1) % TX_BATCHES == 0 || idx == chunks.len() - 1 {
+            conn.commit()?;
+        }
+    }
+    Ok(())
+}
+
 /// Rebuild the store at `store_path` from the filed edge list
-/// (port of load_store.py: the existing store directory is replaced).
+/// (any existing store directory at `store_path` is replaced).
 pub fn load_store(store_path: &Path, edge_file: &EdgeFile) -> Result<LoadCounts> {
     let edges = &edge_file.edges;
     let mut gene_set: Vec<&str> = Vec::new();
@@ -154,44 +227,55 @@ pub fn load_store(store_path: &Path, edge_file: &EdgeFile) -> Result<LoadCounts>
     let db = open_store(store_path)?;
     let mut conn = db.connect()?;
 
-    conn.begin()?;
-    for g in &genes {
-        conn.query_with_params(
-            "CREATE (g:Gene {symbol: $s})",
-            params(vec![("s", str_value(g))]),
-        )?;
-    }
-    conn.commit()?;
+    ensure_indexes(&mut conn)?;
 
-    for (i, e) in edges.iter().enumerate() {
-        if i % CHUNK == 0 {
-            conn.begin()?;
-        }
+    let gene_rows: Vec<Value> = genes.iter().map(|g| str_value(g)).collect();
+    exec_batched(
+        &mut conn,
+        "UNWIND $rows AS s CREATE (:Gene {symbol: s})",
+        gene_rows,
+    )?;
+
+    // Split ACTIVATES and INHIBITS so each batch executes a single static Cypher query.
+    let mut activates_rows: Vec<Value> = Vec::new();
+    let mut inhibits_rows: Vec<Value> = Vec::new();
+    for e in edges {
         let refs = e
             .pmids
             .iter()
             .map(|p| format!("PMID:{p}"))
             .collect::<Vec<_>>()
             .join(";");
-        let cypher = format!(
-            "MATCH (a:Gene {{symbol: $s}}), (b:Gene {{symbol: $t}}) \
-             CREATE (a)-[:{} {{paper: $p, sources: $srcs, references: $refs}}]->(b)",
-            e.sign
-        );
-        conn.query_with_params(
-            &cypher,
-            params(vec![
-                ("s", str_value(&e.source)),
-                ("t", str_value(&e.target)),
-                ("p", str_value(&e.paper)),
-                ("srcs", str_value(&e.sources.join(";"))),
-                ("refs", str_value(&refs)),
-            ]),
-        )?;
-        if (i + 1) % CHUNK == 0 || i == edges.len() - 1 {
-            conn.commit()?;
+        let row = map_value(vec![
+            ("s", str_value(&e.source)),
+            ("t", str_value(&e.target)),
+            ("p", str_value(&e.paper)),
+            ("srcs", str_value(&e.sources.join(";"))),
+            ("refs", str_value(&refs)),
+        ]);
+        if e.sign == "ACTIVATES" {
+            activates_rows.push(row);
+        } else if e.sign == "INHIBITS" {
+            inhibits_rows.push(row);
+        } else {
+            return Err(format!("unexpected edge sign '{}'", e.sign).into());
         }
     }
+
+    exec_batched(
+        &mut conn,
+        "UNWIND $rows AS row \
+         MATCH (a:Gene {symbol: row.s}), (b:Gene {symbol: row.t}) \
+         CREATE (a)-[:ACTIVATES {paper: row.p, sources: row.srcs, references: row.refs}]->(b)",
+        activates_rows,
+    )?;
+    exec_batched(
+        &mut conn,
+        "UNWIND $rows AS row \
+         MATCH (a:Gene {symbol: row.s}), (b:Gene {symbol: row.t}) \
+         CREATE (a)-[:INHIBITS {paper: row.p, sources: row.srcs, references: row.refs}]->(b)",
+        inhibits_rows,
+    )?;
 
     let mut counts = LoadCounts {
         genes: count(&mut conn, "MATCH (g:Gene) RETURN count(g) AS n")?,
@@ -207,8 +291,7 @@ pub fn load_store(store_path: &Path, edge_file: &EdgeFile) -> Result<LoadCounts>
     Ok(counts)
 }
 
-/// Add the drug layer to a loaded store (port of add_drugs.py,
-/// generalised from its filed tables to the files themselves):
+/// Add the Open Targets drug layer to a loaded store:
 /// every drug in the mechanisms file becomes a Drug node with its
 /// TARGETS edges (mechanism + action type preserved); Disease nodes
 /// and USED_FOR edges derive from the diseases file's APPROVAL-stage
@@ -221,6 +304,8 @@ pub fn add_drugs(
     mechs: &MechanismsFile,
     diseases: &crate::opentargets::DiseasesFile,
 ) -> Result<LoadCounts> {
+    ensure_indexes(conn)?;
+
     // APPROVAL (drug, disease) pairs from the diseases file, kept
     // only where the drug has a mechanisms entry; a disease becomes
     // a node only if at least one kept pair names it.
@@ -262,51 +347,74 @@ pub fn add_drugs(
         .filter_map(|v| value_as_str(v).map(str::to_string))
         .collect();
 
-    conn.begin()?;
-    for (mondo, name) in &disease_names {
-        conn.query_with_params(
-            "CREATE (d:Disease {name: $n, id: $i})",
-            params(vec![("n", str_value(name)), ("i", str_value(mondo))]),
-        )?;
-    }
+    let disease_rows: Vec<Value> = disease_names
+        .iter()
+        .map(|(mondo, name)| map_value(vec![("n", str_value(name)), ("i", str_value(mondo))]))
+        .collect();
+    exec_batched(
+        conn,
+        "UNWIND $rows AS row CREATE (:Disease {name: row.n, id: row.i})",
+        disease_rows,
+    )?;
+
+    let mut drug_rows: Vec<Value> = Vec::with_capacity(mechs.len());
+    let mut bare_gene_rows: Vec<Value> = Vec::new();
+    let mut target_rows: Vec<Value> = Vec::new();
     let mut bare_genes: i64 = 0;
+
     for (chembl_id, drug) in mechs {
-        conn.query_with_params(
-            "CREATE (d:Drug {name: $n, id: $i})",
-            params(vec![("n", str_value(&drug.name)), ("i", str_value(chembl_id))]),
-        )?;
+        drug_rows.push(map_value(vec![
+            ("n", str_value(&drug.name)),
+            ("i", str_value(chembl_id)),
+        ]));
         for row in &drug.mechanisms_of_action.rows {
             for t in &row.targets {
                 let sym = &t.approved_symbol;
-                if !existing.contains(sym) {
-                    conn.query_with_params(
-                        "CREATE (g:Gene {symbol: $s})",
-                        params(vec![("s", str_value(sym))]),
-                    )?;
-                    existing.insert(sym.clone());
+                if existing.insert(sym.clone()) {
+                    bare_gene_rows.push(str_value(sym));
                     bare_genes += 1;
                 }
-                conn.query_with_params(
-                    "MATCH (d:Drug {id: $di}), (g:Gene {symbol: $s}) \
-                     CREATE (d)-[:TARGETS {mechanism: $m, action: $a}]->(g)",
-                    params(vec![
-                        ("di", str_value(chembl_id)),
-                        ("s", str_value(sym)),
-                        ("m", str_value(&row.mechanism_of_action)),
-                        ("a", str_value(&row.action_type)),
-                    ]),
-                )?;
+                target_rows.push(map_value(vec![
+                    ("di", str_value(chembl_id)),
+                    ("s", str_value(sym)),
+                    ("m", str_value(&row.mechanism_of_action)),
+                    ("a", str_value(&row.action_type)),
+                ]));
             }
         }
     }
-    for (chembl_id, mondo) in &used_for {
-        conn.query_with_params(
-            "MATCH (d:Drug {id: $di}), (x:Disease {id: $xi}) \
-             CREATE (d)-[:USED_FOR]->(x)",
-            params(vec![("di", str_value(chembl_id)), ("xi", str_value(mondo))]),
-        )?;
-    }
-    conn.commit()?;
+
+    exec_batched(
+        conn,
+        "UNWIND $rows AS row CREATE (:Drug {name: row.n, id: row.i})",
+        drug_rows,
+    )?;
+    exec_batched(
+        conn,
+        "UNWIND $rows AS s CREATE (:Gene {symbol: s})",
+        bare_gene_rows,
+    )?;
+    exec_batched(
+        conn,
+        "UNWIND $rows AS row \
+         MATCH (d:Drug {id: row.di}), (g:Gene {symbol: row.s}) \
+         CREATE (d)-[:TARGETS {mechanism: row.m, action: row.a}]->(g)",
+        target_rows,
+    )?;
+
+    let used_for_rows: Vec<Value> = used_for
+        .iter()
+        .map(|(chembl_id, mondo)| {
+            map_value(vec![("di", str_value(chembl_id)), ("xi", str_value(mondo))])
+        })
+        .collect();
+    exec_batched(
+        conn,
+        "UNWIND $rows AS row \
+         MATCH (d:Drug {id: row.di}), (x:Disease {id: row.xi}) \
+         CREATE (d)-[:USED_FOR]->(x)",
+        used_for_rows,
+    )?;
 
     Ok(LoadCounts {
         genes: count(conn, "MATCH (g:Gene) RETURN count(g) AS n")?,

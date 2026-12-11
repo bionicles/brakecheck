@@ -82,7 +82,7 @@ fn demo_pair_against_loaded_store() {
     let (verdict, _) = queries::q3_claim_check(&mut conn, DRUG, "CCL17", "JAK2").expect("q3 ccl17");
     assert_eq!(verdict, Verdict::NoPath);
 
-    // The write-backs are in the graph.
+    // The write-backs are in the graph, linked to BOTH (:Drug) and (:Paper) evidence nodes.
     let res = conn
         .query("MATCH (c:Claim)-[:ABOUT]->(d:Drug) RETURN c.text AS text, c.verdict AS verdict")
         .expect("claim scan");
@@ -111,6 +111,113 @@ fn demo_pair_against_loaded_store() {
             ),
         ]
     );
+
+    // Evidence Paper nodes and SUPPORTED_BY / CONTRADICTED_BY edges exist in Relate.
+    let pres = conn
+        .query(
+            "MATCH (c:Claim)-[r]->(p:Paper) \
+             RETURN c.verdict AS verdict, type(r) AS rel, p.pmid AS pmid",
+        )
+        .expect("paper evidence scan");
+    let mut paper_links: Vec<(String, String, String)> = rows_as_maps(&pres)
+        .iter()
+        .map(|r| {
+            (
+                value_as_str(&r["verdict"]).unwrap_or("").to_string(),
+                value_as_str(&r["rel"]).unwrap_or("").to_string(),
+                value_as_str(&r["pmid"]).unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    paper_links.sort();
+    assert_eq!(
+        paper_links,
+        vec![
+            ("contradicted".into(), "CONTRADICTED_BY".into(), "PMID:10776786".into()),
+            ("contradicted".into(), "CONTRADICTED_BY".into(), "PMID:8609418".into()),
+            ("supported".into(), "SUPPORTED_BY".into(), "PMID:10776786".into()),
+            ("supported".into(), "SUPPORTED_BY".into(), "PMID:8609418".into()),
+        ]
+    );
+
+    // RANGE indexes are installed and ONLINE.
+    let ires = conn.query("SHOW INDEXES").expect("show indexes");
+    let idx_names: Vec<String> = rows_as_maps(&ires)
+        .iter()
+        .filter_map(|r| value_as_str(&r["name"]).map(str::to_string))
+        .collect();
+    for expected_idx in [
+        "gene_symbol_idx",
+        "drug_id_idx",
+        "drug_name_idx",
+        "disease_id_idx",
+        "claim_text_idx",
+        "paper_pmid_idx",
+    ] {
+        assert!(
+            idx_names.iter().any(|n| n == expected_idx),
+            "missing index {expected_idx} in {idx_names:?}"
+        );
+    }
+
+    // Multi-target shortest path: AFATINIB targets EGFR, ERBB2, ERBB4;
+    // q1_path must pick the 1-hop EGFR -> STAT3 route, not a longer ERBB4 route.
+    let af_path = queries::q1_path(&mut conn, "AFATINIB", "STAT3")
+        .expect("afatinib q1")
+        .expect("afatinib path");
+    assert_eq!(af_path.hops, vec!["EGFR", "STAT3"]);
+    assert_eq!(af_path.hop_count(), 1);
+
+    // Direct 0-hop targeting (drug targets readout itself) must succeed without
+    // triggering ShortestPathCommonEndNodes.
+    let direct = queries::q1_path(&mut conn, "GEFITINIB", "EGFR")
+        .expect("direct q1")
+        .expect("direct path");
+    assert!(direct.is_direct());
+    assert_eq!(direct.hop_count(), 0);
+    assert_eq!(direct.format(), "EGFR (direct target)");
+    assert_eq!(queries::path_length(&mut conn, "STAT3", "STAT3").expect("self len"), Some(0));
+
+    // High-level library facade check::run_check works end-to-end and serializes to JSON.
+    let adj = brakecheck::ladder::graph_from_file(&edge_file);
+    let warn_map = brakecheck::warnings::load_warnings_map(&dir.join("edges.json"))
+        .expect("warnings")
+        .map(|(_, _, m)| m);
+
+    let mut dupi_opts = brakecheck::check::CheckOptions::new(DRUG, READOUT);
+    dupi_opts.write_back = false;
+    let dupi_rep = brakecheck::check::run_check(&mut conn, &adj, warn_map.as_ref(), &dupi_opts)
+        .expect("run_check dupilumab");
+    assert_eq!(dupi_rep.ladder.target, "IL4R");
+    assert_eq!(dupi_rep.ladder.direction, -1);
+    assert!(dupi_rep.ladder.direction_inferred);
+    assert_eq!(dupi_rep.ladder.rung2.prediction, "down");
+    assert_eq!(dupi_rep.indications, vec![("MONDO_0004980".into(), "atopic eczema".into())]);
+    assert!(dupi_rep.warnings.is_empty());
+    let json = serde_json::to_string(&dupi_rep).expect("serialize CheckReport");
+    assert!(json.contains("DUPILUMAB") && json.contains(brakecheck::DISCLAIMER));
+
+    // MOBOCERTINIB carries Black Box Warnings in the sidecar.
+    let mut mobo_opts = brakecheck::check::CheckOptions::new("MOBOCERTINIB", "STAT6");
+    mobo_opts.write_back = false;
+    let mobo_rep = brakecheck::check::run_check(&mut conn, &adj, warn_map.as_ref(), &mobo_opts)
+        .expect("run_check mobocertinib");
+    assert!(!mobo_rep.warnings.is_empty(), "MOBOCERTINIB must surface drug warnings");
+
+    // Multi-target 1-hop and 0-hop pairs succeed cleanly via run_check.
+    let mut af_opts = brakecheck::check::CheckOptions::new("AFATINIB", "STAT3");
+    af_opts.write_back = false;
+    let af_rep = brakecheck::check::run_check(&mut conn, &adj, warn_map.as_ref(), &af_opts)
+        .expect("run_check afatinib");
+    assert_eq!(af_rep.ladder.target, "EGFR");
+    assert_eq!(af_rep.path.hop_count(), 1);
+
+    let mut gef_direct = brakecheck::check::CheckOptions::new("GEFITINIB", "EGFR");
+    gef_direct.write_back = false;
+    let gef_rep = brakecheck::check::run_check(&mut conn, &adj, warn_map.as_ref(), &gef_direct)
+        .expect("run_check gefitinib direct");
+    assert!(gef_rep.path.is_direct());
+    assert!(gef_rep.ladder.rung3.is_none());
 
     drop(conn);
     drop(db);

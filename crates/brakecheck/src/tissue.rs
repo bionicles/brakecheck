@@ -1,14 +1,18 @@
 //! Tissue-expression sidecar: gene -> tissues where the gene is
-//! expressed, from Open Targets baseline_expression, filed by a
-//! separate build as `opentargets_tissue_expression.json` in the
-//! data directory (next to the edge file). Shape: a JSON object
-//! mapping each gene symbol to a list of tissue names.
+//! expressed, from Open Targets `baseline_expression`, filed as
+//! `opentargets_tissue_expression.json` in the data directory (next
+//! to the edge file). Shape: a JSON object mapping each gene symbol
+//! to a list of tissue names.
 //!
-//! The sidecar is optional. When it is absent the tool runs
-//! without tissue data and the provenance stamp says so; when a
-//! `--tissue` filter is requested but the sidecar is missing,
-//! that is an error (the caller asked for data that is not
-//! there).
+//! Protein complexes from OmniPath (underscore-joined symbols such as
+//! `PIK3CA_PIK3R1` or `NFKB1_RELA`) have no standalone row in GTEx
+//! bulk RNA-seq. When a complex key has an empty tissue list in the
+//! sidecar, `TissueMap` automatically derives its expressed tissues
+//! as the intersection of all its subunits' expressed tissues.
+//!
+//! The sidecar is optional. When it is absent the tool runs without
+//! tissue data and the provenance stamp says so; when a `--tissue`
+//! filter is requested but the sidecar is missing, that is an error.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -39,16 +43,54 @@ impl TissueMap {
     /// symbol to a list of tissue names).
     pub fn from_json(bytes: &[u8]) -> Result<TissueMap> {
         let by_gene: BTreeMap<String, Vec<String>> = serde_json::from_slice(bytes)?;
-        Ok(TissueMap { by_gene })
+        Ok(Self::from_map(by_gene))
     }
 
-    /// Build a map directly (tests, small fixtures).
-    pub fn from_map(by_gene: BTreeMap<String, Vec<String>>) -> TissueMap {
+    /// Build a map directly (tests, small fixtures). Also derives
+    /// expressed tissues for OmniPath protein complexes (`A_B`, etc.)
+    /// whose own list is empty, by intersecting the tissues of every
+    /// subunit present in the map.
+    pub fn from_map(mut by_gene: BTreeMap<String, Vec<String>>) -> TissueMap {
+        let complex_keys: Vec<String> = by_gene
+            .iter()
+            .filter(|(k, v)| v.is_empty() && k.contains('_'))
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        let mut derived: Vec<(String, Vec<String>)> = Vec::new();
+        for key in complex_keys {
+            let subunits: Vec<&str> = key.split('_').filter(|s| !s.is_empty()).collect();
+            if subunits.len() < 2 {
+                continue;
+            }
+            let Some(first_tissues) = by_gene.get(subunits[0]).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            let mut acc: BTreeSet<&str> = first_tissues.iter().map(String::as_str).collect();
+            let mut all_present = true;
+            for sub in &subunits[1..] {
+                let Some(sub_tissues) = by_gene.get(*sub).filter(|v| !v.is_empty()) else {
+                    all_present = false;
+                    break;
+                };
+                let sub_set: HashSet<&str> = sub_tissues.iter().map(String::as_str).collect();
+                acc.retain(|t| sub_set.contains(t));
+                if acc.is_empty() {
+                    break;
+                }
+            }
+            if all_present && !acc.is_empty() {
+                derived.push((key, acc.into_iter().map(str::to_string).collect()));
+            }
+        }
+        for (key, tissues) in derived {
+            by_gene.insert(key, tissues);
+        }
         TissueMap { by_gene }
     }
 
     /// Tissues where `gene` is expressed; empty when the gene is
-    /// not in the sidecar at all.
+    /// not in the sidecar at all (or has no expressed tissues).
     pub fn tissues_of(&self, gene: &str) -> &[String] {
         self.by_gene.get(gene).map(Vec::as_slice).unwrap_or(&[])
     }
@@ -93,16 +135,28 @@ impl TissueMap {
     /// tissue-complete in exactly these tissues.
     pub fn complete_tissues(&self, genes: &[String]) -> Vec<String> {
         let mut iter = genes.iter();
-        let Some(first) = iter.next() else { return Vec::new() };
-        let mut acc: BTreeSet<String> = self.tissues_of(first).iter().cloned().collect();
+        let Some(first) = iter.next() else {
+            return Vec::new();
+        };
+        let first_slice = self.tissues_of(first);
+        if first_slice.is_empty() {
+            return Vec::new();
+        }
+        let mut acc: Vec<&str> = first_slice.iter().map(String::as_str).collect();
         for gene in iter {
-            let tissues: BTreeSet<String> = self.tissues_of(gene).iter().cloned().collect();
-            acc = acc.intersection(&tissues).cloned().collect();
+            let slice = self.tissues_of(gene);
+            if slice.is_empty() {
+                return Vec::new();
+            }
+            let set: HashSet<&str> = slice.iter().map(String::as_str).collect();
+            acc.retain(|t| set.contains(t));
             if acc.is_empty() {
-                break;
+                return Vec::new();
             }
         }
-        acc.into_iter().collect()
+        acc.sort_unstable();
+        acc.dedup();
+        acc.into_iter().map(str::to_string).collect()
     }
 }
 
@@ -121,14 +175,11 @@ pub fn load_sidecar(edges_path: &Path) -> Result<Option<(PathBuf, Vec<u8>, Tissu
     Ok(Some((path, bytes, map)))
 }
 
-/// A second sidecar filed by the same family of builds: drug
-/// warnings keyed by ChEMBL id (`opentargets_drug_warnings.json`,
-/// each value a list of warning objects). The influence run does
-/// not reason over warnings; it reads the file when present so
-/// the run manifest can hash and count what was on disk.
+/// File name of the drug warnings sidecar (`opentargets_drug_warnings.json`).
+/// For full warning lookup and severity badges, see [`crate::warnings::WarningsMap`].
 pub const WARNINGS_FILENAME: &str = "opentargets_drug_warnings.json";
 
-/// (drugs with warnings, total warning entries) in the warnings
+/// `(drugs with warnings, total warning entries)` in the warnings
 /// sidecar bytes.
 pub fn warnings_counts(bytes: &[u8]) -> Result<(usize, usize)> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
@@ -163,4 +214,25 @@ pub fn load_warnings(edges_path: &Path) -> Result<Option<WarningsSidecar>> {
     let bytes = std::fs::read(&path)?;
     let (drugs_with_warnings, warnings) = warnings_counts(&bytes)?;
     Ok(Some(WarningsSidecar { path, bytes, drugs_with_warnings, warnings }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derives_protein_complex_tissues_from_subunit_intersection() {
+        let mut raw = BTreeMap::new();
+        raw.insert("PIK3CA".into(), vec!["Liver".into(), "Lung".into(), "Skin".into()]);
+        raw.insert("PIK3R1".into(), vec!["Liver".into(), "Skin".into()]);
+        raw.insert("PIK3CA_PIK3R1".into(), vec![]);
+        raw.insert("PIK3CA_MISSING".into(), vec![]);
+        let map = TissueMap::from_map(raw);
+        assert_eq!(map.tissues_of("PIK3CA_PIK3R1"), &["Liver", "Skin"]);
+        assert!(map.tissues_of("PIK3CA_MISSING").is_empty());
+        assert_eq!(
+            map.complete_tissues(&["PIK3CA_PIK3R1".into(), "PIK3CA".into()]),
+            vec!["Liver".to_string(), "Skin".to_string()]
+        );
+    }
 }

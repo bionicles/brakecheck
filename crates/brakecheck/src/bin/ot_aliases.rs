@@ -101,7 +101,13 @@ fn clean_aliases(canonical: &str, raw: Vec<String>) -> Vec<String> {
 }
 
 fn main() -> Result<(), BoxErr> {
-    let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo = root.join("../../data");
+    let data_dir = if repo.join("opentargets-full").exists() || repo.join("edges.json").exists() {
+        repo
+    } else {
+        root.join("../../../data")
+    };
     let ot_dir = data_dir.join("opentargets-full");
     let pq = |name: &str| ot_dir.join(name).join("00000000.parquet");
 

@@ -21,8 +21,13 @@ fn col_str<'a>(
 }
 
 fn main() -> Result<(), BoxErr> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../data/opentargets-full/baseline_expression/00000000.parquet");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo = root.join("../../data/opentargets-full/baseline_expression/00000000.parquet");
+    let path = if repo.exists() {
+        repo
+    } else {
+        root.join("../../../data/opentargets-full/baseline_expression/00000000.parquet")
+    };
     let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&path)?)?;
     let mask = parquet::arrow::ProjectionMask::columns(
         builder.parquet_schema(),
