@@ -40,8 +40,16 @@ Install [Rust with rustup](https://rustup.rs/) and Git. The repo selects Rust
 1.100.0.
 
 ```bash
+gh repo clone bionicles/brakecheck
+```
+
+or
+
+```bash
 git clone https://github.com/bionicles/brakecheck
 ```
+
+then enter the repo:
 
 ```bash
 cd brakecheck
