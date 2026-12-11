@@ -1,0 +1,890 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>BrakeCheck · Report viewer</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      color-scheme: dark;
+      --line: #263848;
+      --soft: #abc1ce;
+      --mint: #57ebc9;
+      --gold: #ffc475;
+      --rose: #ff8798;
+      --blue: #95bcff;
+    }
+    body {
+      margin: auto;
+      background: #09141f;
+      color: #f4f8fa;
+      font:
+        20px Lato,
+        system-ui,
+        sans-serif;
+      max-width: 1360px;
+      padding: 0 4%;
+    }
+    header,
+    nav,
+    footer,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+    header {
+      height: 86px;
+      border-bottom: 1px solid var(--line);
+    }
+    strong {
+      font-size: 29px;
+      font-weight: 900;
+      letter-spacing: -1px;
+    }
+    strong span,
+    a {
+      color: var(--mint);
+    }
+    a {
+      text-underline-offset: 4px;
+    }
+    small,
+    footer {
+      font-size: 16px;
+      color: var(--soft);
+    }
+    #case {
+      margin-left: auto;
+      font: 600 17px monospace;
+      color: var(--mint);
+    }
+    button,
+    label {
+      font: inherit;
+      cursor: pointer;
+      color: inherit;
+    }
+    label {
+      font-size: 16px;
+      border: 1px solid #415869;
+      border-radius: 8px;
+      padding: 9px 15px;
+    }
+    label:focus-within,
+    label:hover {
+      background: #223546;
+    }
+    input {
+      width: 1px;
+      position: absolute;
+      opacity: 0;
+    }
+    nav {
+      height: 58px;
+      gap: 30px;
+      overflow: auto;
+    }
+    button {
+      font-size: 17px;
+      font-weight: 700;
+      padding: 12px 0;
+      border: 0;
+      border-bottom: 3px solid transparent;
+      color: var(--soft);
+      background: none;
+      white-space: nowrap;
+    }
+    button:hover,
+    button[aria-pressed="true"] {
+      color: var(--mint);
+      border-color: var(--mint);
+    }
+    h1 {
+      font-size: 46px;
+      letter-spacing: -1.5px;
+      margin: 20px 0 8px;
+      line-height: 1.08;
+    }
+    p {
+      color: #bad0dd;
+      margin: 0 0 22px;
+      line-height: 1.35;
+    }
+    main {
+      min-height: 550px;
+    }
+    article {
+      border: 1px solid #263c4e;
+      border-radius: 20px;
+      overflow: auto;
+      background: radial-gradient(ellipse at 50% 60%, #142f40, #0f202e 75%);
+    }
+    svg {
+      display: block;
+      width: 100%;
+      font-family: Lato, system-ui, sans-serif;
+    }
+    svg a:hover text {
+      fill: white;
+      text-decoration: underline;
+    }
+    svg a:hover circle {
+      stroke: white;
+      stroke-width: 3;
+    }
+    footer {
+      border-top: 1px solid var(--line);
+      padding: 19px 0;
+      margin-top: 15px;
+      justify-content: space-between;
+    }
+    footer b {
+      color: var(--mint);
+    }
+    .row {
+      padding: 23px 30px;
+      border-bottom: 1px solid #2b4252;
+      line-height: 1.45;
+    }
+    .row:last-child {
+      border: 0;
+    }
+    .row div {
+      flex: 1;
+    }
+    .row b {
+      font-size: 24px;
+    }
+    .row em {
+      font-style: normal;
+      color: var(--gold);
+    }
+    .row small {
+      display: block;
+      margin-top: 5px;
+      font-size: 18px;
+    }
+    code {
+      color: var(--mint);
+      font-size: 17px;
+    }
+    @media (max-width: 850px) {
+      header small {
+        display: none;
+      }
+      .row,
+      footer,
+      header {
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      header {
+        height: auto;
+        padding: 20px 0;
+      }
+      h1 {
+        font-size: 34px;
+      }
+      nav {
+        gap: 20px;
+      }
+      article svg {
+        min-width: 800px;
+      }
+    }
+  </style>
+  <header>
+    <strong>Brake<span>Check</span></strong
+    ><small>Relate by Neo4j</small>
+    <div id="case"></div>
+    <label>Open report<input id="file" type="file" accept=".json" /></label>
+  </header>
+  <nav></nav>
+  <main>
+    <h1>Explore a BrakeCheck report</h1>
+    <p>
+      Choose a JSON file from a single check or influence search. Your file
+      stays in this tab.
+    </p>
+    <article>
+      <div class="row">
+        <code
+          >brakecheck-cli check --through JAK1 --no-write --json &gt;
+          check.json</code
+        >
+      </div>
+      <div class="row">
+        <code
+          >brakecheck-cli influence --readout STAT3 --max-hops 2 --json &gt;
+          upstream.json</code
+        >
+      </div>
+    </article>
+  </main>
+  <footer>
+    <span
+      >Graph predictions only. These results do not establish clinical
+      effects.</span
+    ><b id="source">Local report viewer</b>
+  </footer>
+  <script>
+    "use strict";
+    const $ = (s) => document.querySelector(s),
+      mint = "#57ebc9",
+      gold = "#ffc475",
+      rose = "#ff8798",
+      blue = "#95bcff",
+      white = "#f4f8fa",
+      soft = "#abc1ce";
+    const esc = (v) =>
+      String(v)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    const title = (v) => v[0] + v.slice(1).toLowerCase();
+    let d, path, ladder;
+    function page(heading, sub, html, source = "OmniPath  /  Open Targets") {
+      $("main").innerHTML =
+        "<h1>" +
+        esc(heading) +
+        "</h1><p>" +
+        esc(sub) +
+        "</p><article>" +
+        html +
+        "</article>";
+      $("#source").textContent = source;
+    }
+    const svg = (content, h = 420) =>
+      '<svg viewBox="0 0 1100 ' +
+      h +
+      '" xmlns="http://www.w3.org/2000/svg">' +
+      content +
+      "</svg>";
+    function text(
+      x,
+      y,
+      v,
+      size = 20,
+      color = white,
+      weight = 700,
+      anchor = "middle",
+    ) {
+      return (
+        '<text x="' +
+        x +
+        '" y="' +
+        y +
+        '" text-anchor="' +
+        anchor +
+        '" dominant-baseline="central" font-size="' +
+        size +
+        '" fill="' +
+        color +
+        '" font-weight="' +
+        weight +
+        '">' +
+        esc(v) +
+        "</text>"
+      );
+    }
+    function link(id, html) {
+      return /^PMID:[0-9]+$/.test(id)
+        ? '<a href="https://pubmed.ncbi.nlm.nih.gov/' +
+            id.slice(5) +
+            '/" target="_blank" rel="noopener"><title>' +
+            esc(id) +
+            " · Open PubMed</title>" +
+            html +
+            "</a>"
+        : html;
+    }
+    function circle(x, y, r, c, opacity = 1, fill = "#102534") {
+      return (
+        '<circle cx="' +
+        x +
+        '" cy="' +
+        y +
+        '" r="' +
+        r +
+        '" stroke="' +
+        c +
+        '" stroke-opacity="' +
+        opacity +
+        '" fill="' +
+        fill +
+        '" stroke-width="2"/>'
+      );
+    }
+    function node(x, y, name, c, r = 45) {
+      const size = Math.min(23, (2.75 * r) / Math.max(1, name.length));
+      return (
+        circle(x, y, r + 7, c, 0.18, "none") +
+        circle(x, y, r, c) +
+        text(x, y, name, size, c, 900)
+      );
+    }
+    const line = (x, y, a, b, c, w = 2) =>
+      '<path d="M' +
+      x +
+      "," +
+      y +
+      " L" +
+      a +
+      "," +
+      b +
+      '" stroke="' +
+      c +
+      '" stroke-width="' +
+      w +
+      '" fill="none"/>';
+    function edge(x, y, to, sign, paper) {
+      const c = sign < 0 ? rose : mint;
+      const end =
+        sign < 0
+          ? line(to, y - 11, to, y + 11, c, 4)
+          : line(to - 12, y - 9, to, y, c, 3) +
+            line(to - 12, y + 9, to, y, c, 3);
+      return (
+        line(x, y, to, y, c, 3) +
+        end +
+        (paper
+          ? link(
+              paper,
+              text((x + to) / 2, y - 24, paper.replace("PMID:", ""), 16, soft),
+            )
+          : "")
+      );
+    }
+    function ribbon(xs, y, genes, rels, papers, r) {
+      return genes
+        .map(
+          (g, i) =>
+            node(
+              xs[i],
+              y,
+              g,
+              i === 0 ? blue : i === genes.length - 1 ? mint : white,
+              r,
+            ) +
+            (i
+              ? edge(
+                  xs[i - 1] + r + 8,
+                  y,
+                  xs[i] - r - 9,
+                  rels[i - 1],
+                  papers[i - 1],
+                )
+              : ""),
+        )
+        .join("");
+    }
+    const positions = (n, l = 102, r = 998) =>
+      Array.from({ length: n }, (_, i) =>
+        n === 1 ? 550 : l + ((r - l) * i) / (n - 1),
+      );
+    function network() {
+      const n = path.hops.length,
+        xs = positions(n, 550 / n, 1100 - 550 / n),
+        reach = Math.min(141, 420 / n);
+      const r = Math.min(49, 130 / n + 12);
+      let g = "";
+      for (let i = 0; i < n; i++) {
+        const x = xs[i],
+          y = 204;
+        const all = d.brakes_landing_on_path.filter(
+          (e) => e.to_gene === path.hops[i],
+        );
+        const shown = all.slice(0, Math.min(10, Math.floor(36 / n)));
+        g += circle(x, y, reach, "#345569", 0.6, "none");
+        for (let j = 0; j < shown.length; j++) {
+          const top = j % 2 === 0,
+            count = top
+              ? Math.ceil(shown.length / 2)
+              : Math.floor(shown.length / 2);
+          const angle =
+            (top ? -1 : 1) *
+            (count === 1
+              ? Math.PI / 2
+              : 0.4 + ((Math.PI - 0.8) * Math.floor(j / 2)) / (count - 1));
+          const dx = Math.cos(angle),
+            dy = Math.sin(angle),
+            nx = x + reach * dx,
+            ny = y + reach * dy;
+          const a = x + (r + 13) * dx,
+            b = y + (r + 13) * dy;
+          const e = shown[j],
+            c = d.evidence_notes?.[e.paper] ? gold : rose;
+          g += link(
+            e.paper,
+            "<g><title>" +
+              esc(e.from_gene) +
+              " ⊣ " +
+              esc(e.to_gene) +
+              "</title>" +
+              line(nx, ny, a, b, c, 1.6) +
+              line(a - 6 * dy, b + 6 * dx, a + 6 * dy, b - 6 * dx, c, 3) +
+              circle(nx, ny, 5, c, 1, c) +
+              text(
+                nx,
+                ny + (top ? -18 : 18),
+                e.from_gene.length > 9
+                  ? e.from_gene.slice(0, 8) + "…"
+                  : e.from_gene,
+                Math.min(17, 108 / Math.min(9, e.from_gene.length)),
+                c,
+              ) +
+              "</g>",
+          );
+        }
+        g += text(
+          x,
+          393,
+          shown.length === all.length
+            ? all.length + " inbound brakes"
+            : shown.length + " of " + all.length + " inbound brakes",
+          17,
+          soft,
+        );
+      }
+      g += ribbon(
+        xs,
+        204,
+        path.hops,
+        path.rels.map((r) => (r === "INHIBITS" ? -1 : 1)),
+        [],
+        r,
+      );
+      page(
+        "What could slow the signal to " + d.readout + "?",
+        title(d.drug) +
+          " · " +
+          d.brakes_landing_on_path.length +
+          " inhibitory links hit the path. Click an outer gene for its paper." +
+          (Object.keys(d.evidence_notes || {}).length
+            ? " Gold marks a disputed source."
+            : ""),
+        svg(g),
+      );
+    }
+    function compare() {
+      const unknown = !ladder.rung2;
+      const rows = unknown
+        ? [
+            ["If blocked", ladder.hypothetical_if_blocked],
+            ["If activated", ladder.hypothetical_if_activated],
+          ]
+        : Object.entries(ladder.rung2.witnesses).map(([sign, steps]) => [
+            steps.length + " steps",
+            {
+              prediction: sign === "1" ? "up" : "down",
+              witnesses: { [sign]: steps },
+            },
+          ]);
+      let g = "";
+      rows.forEach(([label, result], i) => {
+        const y = 111 + i * 200,
+          steps = Object.values(result.witnesses)[0];
+        const c =
+          result.prediction === "up"
+            ? mint
+            : result.prediction === "down"
+              ? rose
+              : gold;
+        if (i) g += line(45, 210, 1055, 210, "#2a4253", 1);
+        g +=
+          text(40, y - 21, label, 18, soft, 700, "start") +
+          text(
+            40,
+            y + 14,
+            result.prediction.toUpperCase(),
+            25,
+            c,
+            900,
+            "start",
+          );
+        if (steps)
+          g += ribbon(
+            positions(steps.length + 1, 255, 994),
+            y,
+            [ladder.target, ...steps.map((s) => s[0])],
+            steps.map((s) => s[1]),
+            steps.map((s) => s[2]),
+            Math.min(48, 210 / steps.length),
+          );
+      });
+      page(
+        unknown
+          ? "Binding alone leaves the direction open"
+          : rows.length > 1
+            ? "Two routes. Opposite predictions."
+            : "How could the signal travel?",
+        (unknown
+          ? "Two hypothetical effects on " + ladder.target + "."
+          : title(d.drug) +
+            " · " +
+            (ladder.direction_overridden ? "Hypothetical " : "") +
+            (ladder.direction < 0 ? "block" : "activation") +
+            " of " +
+            ladder.target +
+            " within " +
+            ladder.horizon +
+            " steps.") +
+          " Arrows activate. Bars inhibit. Click a paper ID to check the link.",
+        svg(g),
+      );
+    }
+    function remove() {
+      const r = ladder.rung3;
+      let g = "";
+      [r.before, r.after].forEach((v, i) => {
+        const y = 108 + i * 203,
+          steps = Object.values(v.witnesses)[0];
+        if (i) g += line(45, 210, 1055, 210, "#2a4253", 1);
+        g +=
+          text(
+            42,
+            y - 22,
+            i ? "After deletion" : "Original",
+            19,
+            soft,
+            700,
+            "start",
+          ) +
+          text(42, y + 15, v.prediction.toUpperCase(), 23, gold, 900, "start");
+        if (steps)
+          g += ribbon(
+            positions(steps.length + 1, 278, 1000),
+            y,
+            [ladder.target, ...steps.map((s) => s[0])],
+            steps.map((s) => s[1]),
+            steps.map((s) => s[2]),
+            Math.min(46, 204 / steps.length),
+          );
+      });
+      page(
+        "Remove " + r.removed_edge.join(" → ") + ". What changes?",
+        title(d.drug) +
+          " · Prediction " +
+          r.verdict.replaceAll("_", " ") +
+          " within " +
+          ladder.horizon +
+          " steps. One example per state. Bars mark inhibition.",
+        svg(g),
+      );
+    }
+    function feedback() {
+      const f = d.feedback_loops[0],
+        i = path.hops.indexOf(f.to),
+        j = path.hops.indexOf(f.from);
+      const genes = path.hops.slice(i, j).concat(f.return_hops.slice(0, -1));
+      const rels = path.rels.slice(i, j).concat(f.return_rels),
+        papers = path.papers.slice(i, j).concat(f.return_papers);
+      let g = "";
+      const point = (k) => [
+        283 + 179 * Math.sin((2 * Math.PI * k) / genes.length),
+        209 - 146 * Math.cos((2 * Math.PI * k) / genes.length),
+      ];
+      genes.forEach((a, k) => {
+        const [x, y] = point(k),
+          [u, v] = point(k + 1),
+          negative = rels[k] === "INHIBITS";
+        const angle = (Math.atan2(v - y, u - x) * 180) / Math.PI;
+        const offset = genes.length === 2 ? 15 : 0;
+        g +=
+          '<g transform="translate(' +
+          x +
+          " " +
+          y +
+          ") rotate(" +
+          angle +
+          ')">' +
+          edge(54, offset, Math.hypot(u - x, v - y) - 54, negative ? -1 : 1) +
+          "</g>";
+        g += node(x, y, a, k === 0 ? gold : white, 42);
+        const cy =
+          210 + (k - (genes.length - 1) / 2) * Math.min(65, 325 / genes.length);
+        g += link(
+          papers[k],
+          text(560, cy, a, 20, white, 800, "start") +
+            text(704, cy, negative ? "⊣" : "→", 29, negative ? rose : mint) +
+            text(
+              735,
+              cy,
+              genes[(k + 1) % genes.length],
+              20,
+              white,
+              800,
+              "start",
+            ) +
+            text(1045, cy, papers[k], 17, blue, 600, "end"),
+        );
+      });
+      g += text(
+        283,
+        210,
+        f.cycle_sign < 0 ? "NEGATIVE" : "POSITIVE",
+        20,
+        f.cycle_sign < 0 ? rose : mint,
+        900,
+      );
+      page(
+        "A signal returns to " + f.to,
+        title(d.drug) +
+          " · " +
+          f.return_hops.join(" → ") +
+          " closes the loop. Each bar reverses the sign.",
+        svg(g),
+      );
+    }
+    function claims() {
+      const rows = d.claims.map((q) => {
+        const c =
+          q.verdict === "supported"
+            ? mint
+            : q.verdict === "detour"
+              ? gold
+              : rose;
+        const route = q.witness
+          ? q.witness.join(" → ")
+          : q.verdict === "no_conduit_path"
+            ? "No route through this gene"
+            : q.verdict.replaceAll("_", " ");
+        return (
+          '<div class="row"><div><b>' +
+          esc(q.through) +
+          '</b><small style="color:' +
+          c +
+          '">' +
+          esc(q.verdict.replaceAll("_", " ")) +
+          '</small></div><div style="flex:3">' +
+          esc(route) +
+          "</div><em>" +
+          esc(q.through_hops ?? "—") +
+          "</em></div>"
+        );
+      });
+      page(
+        "Does the route pass through these genes?",
+        title(d.drug) +
+          " · Shortest route to " +
+          d.readout +
+          " takes " +
+          path.rels.length +
+          " steps. Supported routes can add one step.",
+        '<div class="row"><div>Gene</div><div style="flex:3">Shortest route through this gene</div>Steps</div>' +
+          rows.join(""),
+      );
+    }
+    function warnings() {
+      const rows = d.warnings.map((w) => {
+        const refs = w.references
+          .filter((r) => /^https?:\/\//.test(r.url))
+          .map(
+            (r, i) =>
+              '<a href="' +
+              esc(r.url) +
+              '" target="_blank" rel="noopener">' +
+              esc(r.source) +
+              " " +
+              (i + 1) +
+              " ↗</a>",
+          );
+        return (
+          '<div class="row"><div><b>' +
+          esc(w.warningType) +
+          "</b><small>" +
+          esc(w.year || "Year unavailable") +
+          "</small></div><div><em>" +
+          esc(w.country || "Region unavailable") +
+          "</em><small>" +
+          esc(w.toxicityClass || w.description || "") +
+          "</small></div><div>" +
+          refs.join("<br>") +
+          "</div></div>"
+        );
+      });
+      page(
+        title(d.drug) + " · Warnings by region",
+        "Filed records from Open Targets. Open the source for its full scope and date.",
+        '<div class="row"><div>Warning</div><div>Region and reason</div><div>Source documents</div></div>' +
+          rows.join(""),
+        "Open Targets",
+      );
+    }
+    function upstream() {
+      const rows = [];
+      for (const items of [d.horizon_dominant_down, d.horizon_dominant_up]) {
+        const seen = new Set();
+        for (const x of items) {
+          if (x.shortest_hops !== 1 || seen.has(x.target)) continue;
+          rows.push(x);
+          seen.add(x.target);
+          if (seen.size === 3) break;
+        }
+      }
+      let g = "";
+      rows.forEach((v) => {
+        const right = v.net_effect === 1,
+          x = right ? 814 : 286,
+          c = right ? mint : rose;
+        const side = rows.filter((x) => x.net_effect === v.net_effect);
+        const y = positions(side.length, 77, 343)[side.indexOf(v)];
+        g +=
+          '<path d="M' +
+          x +
+          "," +
+          y +
+          " C550," +
+          y +
+          " " +
+          x +
+          ',210 550,210" fill="none" stroke="' +
+          c +
+          '" stroke-opacity=".8" stroke-width="2.5"/>';
+        g +=
+          line(x + (right ? 34 : -34), y, right ? 876 : 224, y, c) +
+          node(x, y, v.target, c, 33) +
+          text(
+            right ? 889 : 211,
+            y - 11,
+            v.drug,
+            Math.min(17, 260 / v.drug.length),
+            white,
+            700,
+            right ? "start" : "end",
+          ) +
+          text(
+            right ? 889 : 211,
+            y + 15,
+            v.action || "Unknown",
+            14,
+            c,
+            700,
+            right ? "start" : "end",
+          );
+      });
+      g +=
+        node(550, 210, d.readout, white, 68) +
+        text(460, 52, "←   DOWN", 20, rose) +
+        text(640, 52, "UP   →", 20, mint);
+      if (!rows.length)
+        g += text(
+          550,
+          380,
+          "No one-step targets in these ranked results",
+          19,
+          soft,
+        );
+      page(
+        "Work backward from " + d.readout,
+        d.preimage_genes.toLocaleString("en-US") +
+          " upstream genes within " +
+          d.max_hops +
+          " steps" +
+          (d.tissue_filter ? " in " + d.tissue_filter : "") +
+          ". Selected one-step targets grouped by predicted effect.",
+        svg(g),
+      );
+    }
+    function papers() {
+      const list = new Map();
+      const add = (id, desc) => list.set(id, [...(list.get(id) || []), desc]);
+      path.papers.forEach((id, i) =>
+        add(id, path.hops[i] + " → " + path.hops[i + 1]),
+      );
+      d.brakes_landing_on_path.forEach((e) =>
+        add(e.paper, e.from_gene + " ⊣ " + e.to_gene),
+      );
+      d.feedback_loops.forEach((f) =>
+        f.return_papers.forEach((id, i) =>
+          add(id, f.return_hops[i] + " → " + f.return_hops[i + 1]),
+        ),
+      );
+      const rows = [...list].map(
+        ([id, edges]) =>
+          '<div class="row"><div style="flex:2">' +
+          esc(edges.join(" · ")) +
+          (d.evidence_notes?.[id]
+            ? '<small style="color:' +
+              gold +
+              '">' +
+              esc(d.evidence_notes[id]) +
+              "</small>"
+            : "") +
+          "</div>" +
+          link(id, esc(id) + " ↗") +
+          "</div>",
+      );
+      page(
+        list.size + " papers to review",
+        title(d.drug) +
+          " · Follow the path, brakes and feedback loops to PubMed. A citation alone cannot verify an effect.",
+        '<div style="max-height:414px;overflow:auto">' +
+          rows.join("") +
+          "</div>",
+        "OmniPath  /  PubMed",
+      );
+    }
+    function openReport(data) {
+      d = data;
+      path = d.path;
+      ladder = d.ladder;
+      const views = [];
+      if (d.preimage_genes != null) views.push(["Upstream", upstream]);
+      else if (Array.isArray(d.brakes_landing_on_path)) {
+        if (path) views.push(["Network", network]);
+        if (ladder) views.push(["Predictions", compare]);
+        if (d.feedback_loops.length) views.push(["Feedback", feedback]);
+        if (ladder?.rung3?.edge_existed) views.push(["Remove link", remove]);
+        if (path && d.claims.length) views.push(["Claims", claims]);
+        if (path) views.push(["Papers", papers]);
+        if (d.warnings.length) views.push(["Warnings", warnings]);
+        if (!path)
+          views.unshift([
+            "Path",
+            () =>
+              page(
+                "No signed path to " + d.readout,
+                "No drug target reaches this readout in the graph.",
+                "",
+              ),
+          ]);
+      }
+      if (!views.length) throw Error("Unsupported input");
+      $("#case").textContent = [d.drug, d.readout]
+        .filter(Boolean)
+        .join("   /   ");
+      $("nav").replaceChildren();
+      for (const [name, render] of views) {
+        const b = document.createElement("button");
+        b.textContent = name;
+        b.onclick = () => {
+          for (const item of $("nav").children)
+            item.setAttribute("aria-pressed", String(item === b));
+          render();
+        };
+        $("nav").append(b);
+      }
+      $("nav button").click();
+    }
+    $("#file").onchange = async (e) => {
+      if (!e.target.files.length) return;
+      try {
+        openReport(JSON.parse(await e.target.files[0].text()));
+      } catch {
+        $("nav").replaceChildren();
+        $("#case").textContent = "";
+        page(
+          "Could not read this file",
+          "Choose a single check or influence JSON report.",
+          "",
+        );
+      }
+      e.target.value = "";
+    };
+  </script>
+</html>

@@ -2,6 +2,10 @@
 
 Trace a drug claim to the papers behind it and spot gaps before you cite it.
 
+[Try the demo](#setup-and-run) · [Browse all 11 screenshots](gallery/)
+
+[![BrakeCheck shows two paths from EGFR to MAPK1 with opposite predictions](gallery/01-opposing-paths.png)](gallery/)
+
 ## Use case
 
 Imagine you're checking a paper about eczema. Two immune signals, IL-4 and IL-13,
@@ -29,14 +33,42 @@ push back or which other path could carry the signal if one link breaks.
 ## Setup and run
 
 Install [Rust with rustup](https://rustup.rs/) and Git. The repo selects Rust
-1.100.0. Run these commands from the checkout.
+1.100.0.
 
 ```bash
 git clone https://github.com/bionicles/brakecheck
-cd brakecheck
-cargo install --locked --path crates/brakecheck-cli
-brakecheck-cli check --drug Dupixent --readout STAT6 --through JAK1 --through GATA3 --through ABAT --no-write
 ```
+
+```bash
+cd brakecheck
+```
+
+If you don't have [just](https://just.systems/man/en/packages.html), install it once with Cargo.
+
+```bash
+cargo install just --locked
+```
+
+### Try the demo
+
+Run the eczema example without installing the CLI or changing the graph.
+
+```bash
+just demo
+```
+
+Open [docs/viewer.html](docs/viewer.html) from your local copy in a browser.
+Click **Open report** and choose `target/demo.json`. Select **Claims** to
+compare routes or **Papers** to open the studies.
+
+<details>
+<summary>Run the demo with Cargo alone</summary>
+
+```bash
+cargo run --locked --release --bin brakecheck-cli -- check --drug Dupixent --readout STAT6 --through JAK1 --through GATA3 --through ABAT --no-write
+```
+
+</details>
 
 Look for **IL4R → JAK2 → STAT6** and open the PubMed link for each step.
 Then compare three claims about how the signal travels.
@@ -50,10 +82,31 @@ Then compare three claims about how the signal travels.
 These are graph predictions. A short route alone can't prove a drug works
 that way in a patient. Routes can mix cell types. Look for evidence notes when a paper and the graph disagree.
 
-To save a claim, drop `--no-write`. Then start a new process and look it up by brand name.
+### Install and test
+
+Install the CLI to check your own claims.
+
+```bash
+just install
+```
+
+Run the Rust and citation tests. The citation tests need Python 3.9+.
+
+```bash
+just test
+```
+
+### Save a claim
+
+Omit `--no-write` to save the result in Relate.
 
 ```bash
 brakecheck-cli check --drug DUPILUMAB --readout STAT6 --through JAK1
+```
+
+Look it up by brand name in a new process.
+
+```bash
 brakecheck-cli claims --drug Dupixent
 ```
 
@@ -63,11 +116,15 @@ With Python 3.9+ and internet access, you can read titles, authors and links
 or import a reading list into [Zotero](https://www.zotero.org/support/kb/importing_standardized_formats)
 with **File → Import**. The optional script sends only paper IDs to Europe PMC.
 
-```bash
-# Show open-access papers on the main path, its brakes and feedback loops
-brakecheck-cli check --json | python3 scripts/papers.py --open-access
+Show open-access papers on the main path, its brakes and feedback loops.
 
-# Save one entry per paper linked to saved claims
+```bash
+brakecheck-cli check --json | python3 scripts/papers.py --open-access
+```
+
+Save one entry per paper linked to saved claims.
+
+```bash
 brakecheck-cli claims --drug Dupixent --json | python3 scripts/papers.py --ris > papers.ris
 ```
 
