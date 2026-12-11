@@ -117,7 +117,9 @@ Two more subcommands round out the set:
   resolved your word to; several plausible answers and it lists them
   and stops; none and it shows the closest it has.
   `brakecheck-cli find Dupixent` resolves to DUPILUMAB via its trade
-  name, and a one-letter typo like `DUPILUMABB` resolves too.
+  name. A one-letter typo like `DUPILUMABB` resolves when passed as
+  an input to `check` or `influence`; `find` itself reports the
+  closest match and exits non-zero rather than guessing.
 
 - **`influence`** runs the inverse problem: instead of walking
   forward from a drug, it walks backwards from a readout and finds
