@@ -17,6 +17,10 @@ GTEx tissues (264,041 expression edges), and 149,357 embedded aliases — into a
 > clinical claims.* Everything comes strictly from public OmniPath and Open
 > Targets data (see [Sources](#sources) and
 > [`data/LICENSE-NOTES.md`](data/LICENSE-NOTES.md)).
+>
+> **Demo video build:** A programmatic 1920×1080 demo video (narration script,
+> PIL frame renderer, ffmpeg assembler, and verbatim binary captures) lives in
+> [`video/`](video/).
 
 ## Quickstart (under 2 minutes, no API key, no server)
 
