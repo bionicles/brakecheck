@@ -1,0 +1,30 @@
+00|b1|Every drug comes with a story about how it works.
+01|b1|BrakeCheck checks that story against the wiring.
+02|bi|It installs like any Rust tool.
+03|bi|Clone the repo, run one cargo command, and brakecheck-cli is on your path.
+04|bh|Four commands.
+05|bh|Fetch the data, load the graph, check a claim, or ask your own question in the database's query language.
+06|b2|It loads 70,389 signed gene connections into Relate, the embedded database from Neo4j.
+07|b2|Then it asks three questions.
+08|b3|One, the path.
+09|b3|How does the drug target reach the readout?
+10|b3|For Dupilumab, it is two hops.
+11|b3|IL4R switches on JAK2.
+12|b3|JAK2 switches on STAT6.
+13|b3|A paper on every hop.
+14|b4|Two, the pushback.
+15|b4|What fights that path?
+16|b4|Twenty-three blocking connections touch those three genes.
+17|b4|Fourteen land right on them.
+18|b5|Three, the claim check.
+19|b5|Say the drug works through JAK2. The route through JAK2 is two hops, matching the shortest, so the graph agrees.
+20|b5|Say it works through GATA3. Seven hops against two, so the graph says no.
+21|b5|The verdict is written back into the graph.
+22|b6|Then the ladder.
+23|b6|Block IL4R and the graph predicts STAT6 goes down.
+24|b6|Delete the last link and the call still holds. A backup route carries it.
+25|b7|One honest limit.
+26|b7|Look one hop further out and the prediction turns unclear, and the demo says so.
+27|b8|BrakeCheck.
+28|b8|The code and the graph are public at github.com/bionicles/brakecheck.
+29|b8|These are predictions from the published graph, not claims about patients.

@@ -26,6 +26,11 @@ Nothing here is a cure claim, and nothing comes from a private
 dataset. The entry is built only from public data (see
 [Sources](#sources)).
 
+A 108-second demo video walks through all three questions and the
+ladder. The video was built in code, not screen-recorded; its build
+scripts, narration script, and the captured binary output its panels
+were rendered from live in [video/](video/).
+
 ## How we use Relate, and why
 
 Relate is the product here, not storage bolted onto a chatbot. The

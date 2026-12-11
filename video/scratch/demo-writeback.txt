@@ -1,0 +1,34 @@
+=== BrakeCheck demo: DUPILUMAB / readout STAT6 ===
+
+Q1 THE PATH - how does the drug's target reach the readout?
+    IL4R -ACTIVATES[PMID:8609418]-> JAK2 -ACTIVATES[PMID:10776786]-> STAT6
+    (2 hops, paper on every hop)
+
+Q2 THE PUSHBACK - what fights this path?
+    23 INHIBITS edges touch the path nodes; 14 land directly on a path node:
+    MAPK1 -INHIBITS[PMID:16705159]-> JAK2
+    CBL -INHIBITS[PMID:28676638]-> JAK2
+    MAPK3 -INHIBITS[PMID:16705159]-> JAK2
+    PTPRJ -INHIBITS[PMID:28912580]-> JAK2
+    NIN -INHIBITS[PMID:25332239]-> JAK2
+    PTPRG -INHIBITS[PMID:25624455]-> JAK2
+    DAB2IP -INHIBITS[PMID:27858941]-> JAK2
+    SH2B3 -INHIBITS[PMID:18618018]-> JAK2
+    PTPRC -INHIBITS[PMID:11201744]-> JAK2
+    PTPN12 -INHIBITS[PMID:11731619]-> JAK2
+    feedback loops between path nodes: [("IL4R", "JAK2"), ("IL4R", "STAT6"), ("JAK2", "IL4R"), ("JAK2", "STAT6"), ("STAT6", "IL4R"), ("STAT6", "JAK2")]
+
+Q3 THE CLAIM CHECK - does the graph agree with a stated mechanism?
+    claim: 'DUPILUMAB works through JAK2 to reach STAT6' -> supported (already recorded in the graph; direct 2 hops, through JAK2 2 hops)
+    claim: 'DUPILUMAB works through GATA3 to reach STAT6' -> contradicted (already recorded in the graph; direct 2 hops, through GATA3 7 hops)
+
+LADDER - what if we block IL4R? (Pearl's rungs 2 and 3)
+    Rung 2 (doing): block IL4R -> STAT6 goes DOWN
+      via IL4R -> JAK2 -> STAT6 (sign -1)
+    Honest caveat: look one hop further out and it turns AMBIGUOUS -- a longer detour pushes the other way. The prediction holds only where the paths agree.
+    Rung 3 (imagining): delete JAK2 -> STAT6 and the call is UNCHANGED
+      a backup route carries it: IL4R -> IRS1 -> PTPN1 -> STAT6
+
+These are predictions from the published graph, not clinical claims.
+
+DEMO OK
