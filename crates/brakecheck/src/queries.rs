@@ -306,6 +306,14 @@ pub fn gene_exists(conn: &mut Connection, symbol: &str) -> Result<bool> {
     Ok(!res.rows.is_empty())
 }
 
+/// Curated exceptions to the source graph. Keep the upstream sign intact.
+pub(crate) fn evidence_note(paper: &str) -> Option<&'static str> {
+    match paper {
+        "PMID:28676638" => Some("The study reports enhanced JAK2 signaling in its experiments. OmniPath labels CBL -> JAK2 inhibitory. Treat the sign as disputed and check the study context."),
+        _ => None,
+    }
+}
+
 /// One `INHIBITS` edge touching the path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brake {
@@ -493,7 +501,7 @@ impl Verdict {
             Verdict::Detour => "detour",
             Verdict::NoConduitPath => "no_conduit_path",
             Verdict::TrivialEndpoint => "trivial_endpoint",
-            Verdict::NoPath => "no path",
+            Verdict::NoPath => "no_path",
         }
     }
 }
@@ -510,6 +518,8 @@ pub struct ClaimDetail {
     pub targets: Vec<String>,
     pub direct_hops: Option<usize>,
     pub through_hops: Option<usize>,
+    #[serde(default)]
+    pub witness: Option<Vec<String>>,
 }
 
 /// The drug's target gene symbols, sorted deterministically.
@@ -814,65 +824,57 @@ pub fn q3_claim_check(
     through_symbol: &str,
 ) -> Result<(Verdict, ClaimDetail)> {
     let targets = drug_targets(conn, drug_name)?;
-    if targets.is_empty() {
-        return Ok((
-            Verdict::NoPath,
-            ClaimDetail {
-                targets,
-                direct_hops: None,
-                through_hops: None,
-            },
-        ));
+    let direct = q1_path(conn, drug_name, readout_symbol)?;
+    if direct.is_none()
+        || through_symbol == readout_symbol
+        || targets.iter().any(|t| t == through_symbol)
+    {
+        return check_conduit(
+            &Default::default(),
+            &targets,
+            direct.as_ref(),
+            readout_symbol,
+            through_symbol,
+        );
     }
-    let mut direct: Vec<usize> = Vec::new();
-    for t in &targets {
-        if let Some(d) = path_length(conn, t, readout_symbol)? {
-            direct.push(d);
-        }
-    }
-    if direct.is_empty() {
-        return Ok((
-            Verdict::NoPath,
-            ClaimDetail {
-                targets,
-                direct_hops: None,
-                through_hops: None,
-            },
-        ));
-    }
-    let best_direct = *direct.iter().min().unwrap();
+    let (adj, _) = crate::ladder::load_graph_from_store(conn)?;
+    check_conduit(
+        &adj,
+        &targets,
+        direct.as_ref(),
+        readout_symbol,
+        through_symbol,
+    )
+}
 
-    // Reject trivial claims naming the drug's direct target or the readout itself.
-    if through_symbol == readout_symbol || targets.iter().any(|t| t == through_symbol) {
-        return Ok((
-            Verdict::TrivialEndpoint,
-            ClaimDetail {
-                targets,
-                direct_hops: Some(best_direct),
-                through_hops: Some(best_direct),
-            },
-        ));
-    }
-
-    let mut through_totals: Vec<usize> = Vec::new();
-    for t in &targets {
-        let a = path_length(conn, t, through_symbol)?;
-        let b = path_length(conn, through_symbol, readout_symbol)?;
-        if let (Some(a), Some(b)) = (a, b) {
-            through_totals.push(a + b);
-        }
-    }
-    let through_hops = through_totals.iter().min().copied();
-    let detail = ClaimDetail {
-        targets,
-        direct_hops: Some(best_direct),
-        through_hops,
+pub(crate) fn check_conduit(
+    adj: &crate::ladder::Adj,
+    targets: &[String],
+    direct: Option<&PathResult>,
+    readout: &str,
+    through: &str,
+) -> Result<(Verdict, ClaimDetail)> {
+    let mut detail = ClaimDetail {
+        targets: targets.to_vec(),
+        direct_hops: direct.map(PathResult::hop_count),
+        through_hops: None,
+        witness: None,
     };
-    match through_hops {
-        None => Ok((Verdict::NoConduitPath, detail)),
-        Some(th) if th <= best_direct + SLACK => Ok((Verdict::Supported, detail)),
-        Some(_) => Ok((Verdict::Detour, detail)),
+    let Some(best) = detail.direct_hops else {
+        return Ok((Verdict::NoPath, detail));
+    };
+    if through == readout || targets.iter().any(|t| t == through) {
+        detail.through_hops = Some(best);
+        return Ok((Verdict::TrivialEndpoint, detail));
     }
+    detail.witness = crate::conduit::via(adj, targets, through, readout)?;
+    detail.through_hops = detail.witness.as_ref().map(|p| p.len() - 1);
+    let verdict = match detail.through_hops {
+        None => Verdict::NoConduitPath,
+        Some(th) if th <= best + SLACK => Verdict::Supported,
+        Some(_) => Verdict::Detour,
+    };
+    Ok((verdict, detail))
 }
 
 /// Collect the evidence PMIDs behind a Q3 verdict so `q3_write_back`
@@ -1117,6 +1119,8 @@ pub struct StoredClaim {
     pub through_hops: Option<usize>,
     pub recorded_at: Option<String>,
     pub papers: Vec<String>,
+    #[serde(default)]
+    pub evidence_notes: BTreeMap<String, String>,
 }
 
 /// Recall previously recorded `(:Claim)` nodes from the Relate graph,
@@ -1182,7 +1186,10 @@ pub fn recall_claims(
             }
         }
         if let Some(f) = verdict {
-            if !c_verdict.eq_ignore_ascii_case(f) {
+            if !c_verdict
+                .replace(' ', "_")
+                .eq_ignore_ascii_case(&f.replace(' ', "_"))
+            {
                 continue;
             }
         }
@@ -1197,10 +1204,16 @@ pub fn recall_claims(
             through_hops: r.get("th").and_then(value_as_int).map(|v| v as usize),
             recorded_at: r.get("ts").and_then(value_as_str).map(str::to_string),
             papers: Vec::new(),
+            evidence_notes: BTreeMap::new(),
         });
         if let Some(pmid) = r.get("pmid").and_then(value_as_str) {
             if !pmid.is_empty() && !entry.papers.iter().any(|p| p == pmid) {
                 entry.papers.push(pmid.to_string());
+                if let Some(note) = evidence_note(pmid) {
+                    entry
+                        .evidence_notes
+                        .insert(pmid.to_string(), note.to_string());
+                }
             }
         }
     }

@@ -126,7 +126,7 @@ enum Command {
         /// Filter by exact readout gene symbol.
         #[arg(long)]
         readout: Option<String>,
-        /// Filter by verdict (supported, detour, trivial_endpoint, "no path").
+        /// Filter by verdict (supported, detour, no_conduit_path, trivial_endpoint, no_path).
         #[arg(long)]
         verdict: Option<String>,
         /// Emit structured JSON output instead of human-readable text.
@@ -642,7 +642,11 @@ fn print_check_report(report: &CheckReport) {
     // Drug context from the store: target action(s) + approved disease indications.
     if !report.target_actions.is_empty() || !report.indications.is_empty() {
         let mut ctx_parts: Vec<String> = Vec::new();
-        let primary_target = report.path.hops.first().map(String::as_str);
+        let primary_target = report
+            .path
+            .as_ref()
+            .and_then(|p| p.hops.first())
+            .map(String::as_str);
         if let Some(t) = primary_target {
             let acts: Vec<&str> = report
                 .target_actions
@@ -698,58 +702,69 @@ fn print_check_report(report: &CheckReport) {
 
     // --- Q1: the path ------------------------------------------------
     println!("Q1 THE PATH - how does the drug's target reach the readout?");
-    println!("    {}", report.path.format());
-    if report.path.is_direct() {
-        println!("    (0 hops: drug directly targets the readout itself)\n");
-    } else {
-        let n = report.path.hop_count();
-        let unit = if n == 1 { "hop" } else { "hops" };
-        println!("    ({n} {unit}, paper on every hop)\n");
+    for (paper, note) in &report.evidence_notes {
+        println!("    Evidence review [{paper}] {note}");
     }
+    if let Some(path) = &report.path {
+        println!("    {}", path.format());
+        for (hop, paper) in path.hops.windows(2).zip(&path.papers) {
+            if let Some(url) = pubmed_url(paper) {
+                println!("    {} -> {}  {url}", hop[0], hop[1]);
+            }
+        }
+        if path.is_direct() {
+            println!("    (0 hops: drug directly targets the readout itself)\n");
+        } else {
+            let n = path.hop_count();
+            let unit = if n == 1 { "hop" } else { "hops" };
+            println!("    ({n} {unit}, paper on every hop)\n");
+        }
 
-    // --- Q2: the pushback --------------------------------------------
-    println!("Q2 THE PUSHBACK - what fights this path?");
-    println!(
+        // --- Q2: the pushback --------------------------------------------
+        println!("Q2 THE PUSHBACK - what fights this path?");
+        println!(
         "    {} inbound INHIBITS edges land on path nodes ({} outbound INHIBITS leave path nodes):",
         report.brakes_landing_on_path.len(),
         report.outbound_inhibits.len()
     );
-    for b in report.brakes_landing_on_path.iter().take(10) {
-        println!("    {} -INHIBITS[{}]-> {}", b.from_gene, b.paper, b.to_gene);
-    }
-    if report.brakes_landing_on_path.len() > 10 {
-        println!(
-            "    ... and {} more inbound brakes",
-            report.brakes_landing_on_path.len() - 10
-        );
-    }
-    if report.feedback_loops.is_empty() {
-        println!(
-            "    short feedback loops (<= {} return hops between path nodes): none\n",
-            queries::FEEDBACK_MAX_HOPS
-        );
-    } else {
-        println!(
-            "    short feedback loops (<= {} return hops between path nodes):",
-            queries::FEEDBACK_MAX_HOPS
-        );
-        for fl in report.feedback_loops.iter().take(5) {
-            println!("    {}", format_feedback_loop(fl));
+        for b in report.brakes_landing_on_path.iter().take(10) {
+            println!("    {} -INHIBITS[{}]-> {}", b.from_gene, b.paper, b.to_gene);
         }
-        if report.feedback_loops.len() > 5 {
+        if report.brakes_landing_on_path.len() > 10 {
             println!(
-                "    ... and {} more short feedback loops",
-                report.feedback_loops.len() - 5
+                "    ... and {} more inbound brakes",
+                report.brakes_landing_on_path.len() - 10
             );
         }
-        println!();
+        if report.feedback_loops.is_empty() {
+            println!(
+                "    short feedback loops (<= {} return hops between path nodes): none\n",
+                queries::FEEDBACK_MAX_HOPS
+            );
+        } else {
+            println!(
+                "    short feedback loops (<= {} return hops between path nodes):",
+                queries::FEEDBACK_MAX_HOPS
+            );
+            for fl in report.feedback_loops.iter().take(5) {
+                println!("    {}", format_feedback_loop(fl));
+            }
+            if report.feedback_loops.len() > 5 {
+                println!(
+                    "    ... and {} more short feedback loops",
+                    report.feedback_loops.len() - 5
+                );
+            }
+            println!();
+        }
+    } else {
+        println!("    No signed path found from any target to this readout.\n");
     }
-
     // --- Q3: the claim check ------------------------------------------
     println!("Q3 THE CLAIM CHECK - does the graph agree with a stated mechanism?");
     let hops = |o: Option<usize>| match o {
-        Some(n) => n.to_string(),
-        None => "None".to_string(),
+        Some(n) => format!("{n} hops"),
+        None => "no path".to_string(),
     };
     if report.claims.is_empty() {
         println!(
@@ -766,13 +781,16 @@ fn print_check_report(report: &CheckReport) {
                 None => "not written back; --no-write",
             };
             println!(
-                "    claim: '{}' -> {} ({note}; direct {} hops, through {} {} hops)",
+                "    claim: '{}' -> {} ({note}; direct {}, through {} {})",
                 c.text,
                 c.verdict,
                 hops(c.direct_hops),
                 c.through,
                 hops(c.through_hops),
             );
+            if let Some(witness) = &c.witness {
+                println!("      via {}", witness.join(" -> "));
+            }
         }
     }
     println!();
@@ -895,7 +913,7 @@ fn print_check_report(report: &CheckReport) {
                 }
             }
         }
-    } else {
+    } else if report.direct_action_sign.is_some() {
         let effect = match report.direct_action_sign {
             Some(-1) => "DOWN (direct inhibition/blockade)",
             Some(1) => "UP (direct activation/agonism)",
@@ -906,6 +924,10 @@ fn print_check_report(report: &CheckReport) {
             "    {} directly targets {} -> {}",
             report.drug, report.readout, effect
         );
+        if let Some(direction) = report.direct_direction_override {
+            let hypothetical = if direction == -1 { "DOWN" } else { "UP" };
+            println!("    Hypothetical user override (--direction={direction}): {hypothetical}");
+        }
     }
 }
 
@@ -972,11 +994,28 @@ fn cmd_claims(
         let ts = c.recorded_at.as_deref().unwrap_or("-");
         println!("[{}] {}", c.verdict, c.text);
         println!("    {hops}; recorded: {ts}");
+        for (paper, note) in &c.evidence_notes {
+            println!("    Evidence review [{paper}] {note}");
+        }
         if !c.papers.is_empty() {
-            println!("    evidence papers: {}", c.papers.join(", "));
+            let role = if c.verdict == "detour" {
+                "shorter route"
+            } else {
+                "claimed route"
+            };
+            for paper in &c.papers {
+                let url = pubmed_url(paper).unwrap_or_default();
+                println!("    {role}  {paper}  {url}");
+            }
         }
     }
     Ok(())
+}
+
+fn pubmed_url(paper: &str) -> Option<String> {
+    let id = paper.strip_prefix("PMID:")?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| format!("https://pubmed.ncbi.nlm.nih.gov/{id}/"))
 }
 
 /// Current UTC time as YYYYMMDD-HHMMSS, from the system clock.

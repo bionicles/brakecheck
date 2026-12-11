@@ -212,42 +212,25 @@ def extract_section(lines, start_prefix, max_lines=12):
 
 
 def draw_beat_b1(d):
-    # Hero title + clean signaling schematic on right/bottom
-    f_hero = font(F_BOLD, 92)
-    d.text((100, 230), "What connects,", font=f_hero, fill=WHITE)
-    d.text((100, 340), "and what fights back.", font=f_hero, fill=TEAL)
-    d.text(
-        (100, 474),
-        "A skeptical mechanism referee for literature curators.",
-        font=font(F_SANS, 34),
-        fill=MUTED,
-    )
-    d.text(
-        (100, 526),
-        "Powered by Relate, the embedded graph database from Neo4j.",
-        font=font(F_SANS, 30),
-        fill=BLUE,
-    )
+    card(d, 80, 200, 1840, 850, outline=TEAL)
+    for y, line, size, color in [
+        (315, "ECZEMA", 56, TEAL),
+        (465, "Would you cite a study of", 90, WHITE),
+        (590, "colon cancer cells?", 96, AMBER),
+        (765, "Follow the signal from a drug to its source papers.", 38, MUTED),
+    ]:
+        d.text((960, y), line, font=font(F_BOLD, size), anchor="mm", fill=color)
 
-    # Schematic panel at bottom of canvas (y=600..845)
-    card(d, 100, 600, 1820, 848, fill=PANEL)
-    draw_node(d, 260, 725, "DUPILUMAB", (30, 58, 95), BLUE, rx=105, ry=34, sublabel="Drug (ANTAGONIST)")
-    draw_node(d, 640, 725, "IL4R", (22, 62, 58), TEAL, rx=82, ry=34, sublabel="Target gene")
-    draw_node(d, 1030, 725, "JAK2", (22, 62, 58), TEAL, rx=82, ry=34, sublabel="Conduit")
-    draw_node(d, 1420, 725, "STAT6", (24, 70, 48), GREEN, rx=88, ry=34, sublabel="Readout")
-    draw_node(d, 1700, 725, "Claim", (62, 34, 84), PURPLE, rx=78, ry=34, sublabel="Paper memory")
 
-    draw_arrow(d, 365, 725, 550, 725, RED, inhibit=True, label="BLOCKS")
-    draw_arrow(d, 722, 725, 940, 725, GREEN, label="ACTIVATES")
-    draw_arrow(d, 1112, 725, 1324, 725, GREEN, label="ACTIVATES")
-    draw_arrow(d, 1508, 725, 1614, 725, PURPLE, label="VERIFIED")
-
-    # Inbound brake into JAK2
-    draw_node(d, 1030, 640, "14 INHIBITS brakes", (78, 28, 34), RED, rx=120, ry=22, font_size=19)
-    draw_arrow(d, 1030, 662, 1030, 686, RED, inhibit=True)
-    # Curved feedback hint below
-    d.arc([640, 745, 1420, 835], start=0, end=180, fill=AMBER, width=3)
-    d.text((920, 804), "bounded feedback cycles (<= 3 hops)", font=font(F_MONO_B, 18), fill=AMBER)
+def feature(d, label, title, detail, takeaway):
+    card(d, 80, 200, 1840, 850, outline=TEAL)
+    for y, line, size, color in [
+        (315, label, 38, TEAL), (470, title, 62, WHITE),
+        (595, detail, 42, MUTED), (735, takeaway, 40, AMBER),
+    ]:
+        f = font(F_BOLD, size)
+        assert d.textlength(line, font=f) < 1690, line
+        d.text((960, y), line, font=f, anchor="mm", fill=color)
 
 
 def draw_beat_b2(d):
@@ -348,6 +331,8 @@ def draw_beat_b4(d):
     draw_node(d, 470, 315, "MAPK1 / 3", (75, 28, 34), RED, rx=84, ry=24, font_size=20)
     draw_node(d, 690, 315, "PTPN1", (75, 28, 34), RED, rx=68, ry=24, font_size=20)
 
+    d.text((126, 370), "CBL sign disputed", font=font(F_BOLD, 20), fill=AMBER)
+
     # Main 2-hop path across center
     draw_node(d, 195, 520, "IL4R", (22, 62, 58), TEAL, rx=66, ry=34, sublabel="Target")
     draw_node(d, 470, 520, "JAK2", (22, 62, 58), TEAL, rx=66, ry=34, sublabel="Conduit")
@@ -365,26 +350,26 @@ def draw_beat_b4(d):
     draw_node(d, 330, 678, "JAK1", (58, 46, 20), AMBER, rx=62, ry=24, font_size=20)
     draw_arrow(d, 448, 556, 366, 652, AMBER)
     draw_arrow(d, 294, 652, 212, 558, AMBER)
-    d.text((224, 712), "2-hop positive cycle", font=font(F_MONO_B, 17), fill=AMBER)
+    d.text((224, 712), "2-hop return path", font=font(F_MONO_B, 17), fill=AMBER)
 
     draw_node(d, 620, 780, "RHOA -> PRKCA", (58, 46, 20), AMBER, rx=115, ry=24, font_size=19)
     draw_arrow(d, 730, 556, 665, 752, AMBER)
     draw_arrow(d, 560, 752, 488, 558, AMBER)
-    d.text((575, 650), "3-hop cycle", font=font(F_MONO_B, 17), fill=AMBER)
+    d.text((575, 650), "3-hop return", font=font(F_MONO_B, 17), fill=AMBER)
 
     # Right panel: Verbatim Q1 + Q2 output
     card(d, 890, 198, 1840, 852, fill=PANEL)
-    q1 = extract_section(WRITEBACK_LINES, "Q1 THE PATH", 5)
+    q1 = extract_section(WRITEBACK_LINES, "Q1 THE PATH", 6)
     q2 = extract_section(WRITEBACK_LINES, "Q2 THE PUSHBACK", 16)
     out_lines = [
         ("$ brakecheck-cli check --drug DUPILUMAB --readout STAT6", MUTED),
         ("", WHITE),
     ]
     for ln in q1:
-        col = TEAL if ln.startswith("Q1") else (GREEN if "2 hops" in ln else WHITE)
+        col = AMBER if "Evidence review" in ln else (TEAL if ln.startswith("Q1") else WHITE)
         out_lines.append((ln, col))
     out_lines.append(("", WHITE))
-    for ln in q2[:6]:
+    for ln in q2[:4]:
         col = TEAL if ln.startswith("Q2") else (RED if "-INHIBITS" in ln else WHITE)
         out_lines.append((ln, col))
     out_lines.append(("    ... (14 inbound brakes total)", DIM))
@@ -392,7 +377,7 @@ def draw_beat_b4(d):
         if "short feedback" in ln or "return hops" in ln:
             col = AMBER if "return hops" in ln else WHITE
             out_lines.append((ln, col))
-    mono_block(d, out_lines, 922, 224, 1812, size=19, gap=29)
+    mono_block(d, out_lines, 922, 224, 1812, size=18, gap=25)
 
 
 def draw_beat_b5(d):
@@ -457,7 +442,7 @@ def draw_beat_b6(d):
         ("$ brakecheck-cli claims --drug Dupixent", MUTED),
     ]
     for ln in CLAIMS_RECALL_LINES:
-        if ln.startswith("These are predictions") or not ln.strip():
+        if ln.startswith("These are predictions") or not ln.strip() or "recorded:" in ln:
             continue
         col = GREEN if "[supported]" in ln else (AMBER if "[detour]" in ln else (RED if "[no_conduit_path]" in ln else (WHITE if ln.startswith("===") else MUTED)))
         lines.append((ln, col))
@@ -466,7 +451,7 @@ def draw_beat_b6(d):
     lines.append(("    (c)-[:SUPPORTED_BY]->(p:Paper) RETURN c.drug, g.symbol, p.pmid\"", TEAL))
     for ln in CLAIMS_CYPHER_LINES:
         lines.append((ln, WHITE if ln.startswith("{") else MUTED))
-    mono_block(d, lines, 112, 264, 1112, size=19, gap=26)
+    mono_block(d, lines, 112, 264, 1112, size=18, gap=23)
 
     # Right panel: PIL graph diagram of persisted Relate graph memory
     card(d, 1170, 198, 1840, 852, fill=PANEL)
@@ -681,40 +666,13 @@ def draw_beat_b9(d):
 
 
 def draw_beat_b10(d):
-    card(d, 80, 200, 1840, 848, fill=PANEL, outline=TEAL)
-    d.text((120, 240), "github.com/bionicles/brakecheck", font=font(F_BOLD, 52), fill=TEAL)
-    mono_block(
-        d,
-        [
-            ("$ git clone https://github.com/bionicles/brakecheck && cd brakecheck", WHITE),
-            ("$ cargo install --locked --path crates/brakecheck-cli", WHITE),
-            ("$ brakecheck-cli check --drug DUPILUMAB --readout STAT6 --through JAK1 --through GATA3", GREEN),
-            ("$ brakecheck-cli claims --drug Dupixent", GREEN),
-            ("$ cargo test --release --locked   # 54 tests, incl. 192-readout exact oracle", BLUE),
-        ],
-        120,
-        340,
-        1800,
-        size=24,
-        gap=52,
-    )
-    d.line([(120, 640), (1800, 640)], fill=BORDER, width=2)
-    d.text(
-        (120, 672),
-        "Built for the Relate by Neo4j Hackathon  |  Public OmniPath + Open Targets 26.12",
-        font=font(F_SANS, 28),
-        fill=MUTED,
-    )
-    d.text(
-        (120, 738),
-        "These are predictions from the published graph, not clinical claims.",
-        font=font(F_BOLD, 34),
-        fill=AMBER,
-    )
+    feature(d, "TRY YOUR OWN CLAIM", "github.com/bionicles/brakecheck",
+            "brakecheck-cli check --drug Dupixent --readout STAT6",
+            "Pick a drug. Trace a path. Open the paper.")
 
 
 BEAT_META = {
-    "b1": (1, "HOOK", "BrakeCheck: what connects, and what fights back", draw_beat_b1),
+    "b1": (1, "RESEARCH QUESTION", "BrakeCheck", draw_beat_b1),
     "b2": (2, "CONNECTED CONTEXT", "One 6.2 MB Relate store, seven biological layers", draw_beat_b2),
     "b3": (3, "INSTALL & CLI", "One Rust binary, eight subcommands", draw_beat_b3),
     "b4": (4, "PATH & PUSHBACK", "Two hops to STAT6, fourteen brakes fighting back", draw_beat_b4),
@@ -723,7 +681,7 @@ BEAT_META = {
     "b7": (7, "FOUR-LAYER CYPHER", "Drug, signaling, tissue, and safety in one query", draw_beat_b7),
     "b8": (8, "HONEST LIMITS", "Sensitivity, cited warnings, and refusal to guess", draw_beat_b8),
     "b9": (9, "DISCOVERY & MCP", "Ranked influence and six agent tools over stdio", draw_beat_b9),
-    "b10": (10, "REPRODUCE IT", "Open, tested, and ready to run cold", draw_beat_b10),
+    "b10": (10, "GET STARTED", "Which paper would you open first?", draw_beat_b10),
 }
 
 
@@ -773,13 +731,41 @@ def main():
     first_b7 = next((i for i, (b, _) in enumerate(sentences) if b == "b7"), None)
     for idx, (beat, text) in enumerate(sentences):
         bnum, tag, heading, drawer = BEAT_META[beat]
-        if idx == first_b7:
+        if idx == 17:
+            img = Image.new("RGB", (W, H), BG)
+            d = ImageDraw.Draw(img)
+            for y, line, size, color in [
+                (245, "BUILT WITH RELATE BY NEO4J", 32, MUTED),
+                (440, "BrakeCheck", 156, WHITE),
+                (630, "Trace the claim. Check the evidence.", 76, TEAL),
+                (855, "github.com/bionicles/brakecheck", 42, WHITE),
+            ]:
+                d.text((960, y), line, font=font(F_BOLD, size), anchor="mm", fill=color)
+        elif idx == 1:
+            img, d = base(bnum, "ECZEMA", "How does an immune signal reach the skin?")
+            feature(d, "IL-4 AND IL-13 CAN WEAKEN THE SKIN BARRIER",
+                    "IL4R   →   JAK proteins   →   STAT6",
+                    "Dupilumab blocks the signal at the receptor.",
+                    "Which links have been studied in skin cells?")
+        elif idx == 5:
+            img, d = base(bnum, "PAPER CHECK", "What did the researchers actually test?")
+            feature(d, "IL4R   →   JAK2     /     PUBMED 8609418",
+                    "The study used colon cancer cells.",
+                    "A paper can support a link in a different setting.",
+                    "Graph predictions only. Look for evidence in skin.")
+        elif idx == 11:
+            img, d = base(bnum, "READING LIST", "From the graph to your library")
+            feature(d, "EUROPE PMC    /    OPEN ACCESS", "3 of 20 papers marked open",
+                    "check --json   →   papers.py --open-access --ris",
+                    "Import papers.ris into Zotero")
+        elif idx == first_b7:
             img, d = base(bnum, tag, "One query across four Relate layers")
             draw_beat_b7_query(d)
         else:
             img, d = base(bnum, tag, heading)
             drawer(d)
-        caption(d, text)
+        if idx != 17:
+            caption(d, text)
         img.save(f"frames/img_s{idx:02d}.png")
     print(f"built {len(sentences)} narrated frames in video/frames/")
 

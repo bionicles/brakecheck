@@ -192,7 +192,7 @@ fn tool_definitions() -> Value {
                         },
                         "verdict": {
                             "type": "string",
-                            "enum": ["supported", "detour", "no_conduit_path", "trivial_endpoint", "no path"],
+                            "enum": ["supported", "detour", "no_conduit_path", "trivial_endpoint", "no_path", "no path"],
                             "description": "Optional verdict filter."
                         }
                     }

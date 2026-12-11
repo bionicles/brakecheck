@@ -320,7 +320,7 @@ fn demo_pair_against_loaded_store() {
     gef_direct.write_back = false;
     let gef_rep =
         check::run_check(&mut conn, &adj, None, &gef_direct).expect("run_check gefitinib direct");
-    assert!(gef_rep.path.is_direct());
+    assert!(gef_rep.path.as_ref().unwrap().is_direct());
     assert!(
         gef_rep.ladder.is_none(),
         "0-hop direct target skips redundant ladder"

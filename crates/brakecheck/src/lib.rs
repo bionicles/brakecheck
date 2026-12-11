@@ -54,7 +54,7 @@
 //! let mut opts = check::CheckOptions::new("DUPILUMAB", "STAT6");
 //! opts.write_back = false;
 //! let report = check::run_check(&mut conn, &adj, None, &opts)?;
-//! println!("Path: {}", report.path.format());
+//! if let Some(path) = report.path { println!("Path: {}", path.format()); }
 //! if let Some(l) = &report.ladder {
 //!     if let Some(r2) = &l.rung2 {
 //!         println!("Sign propagation: {}", r2.prediction);
@@ -87,6 +87,7 @@
 //! All data comes strictly from public sources documented in `INGEST.md`.
 
 pub mod check;
+mod conduit;
 pub mod ladder;
 pub mod manifest;
 pub mod omnipath;

@@ -6,7 +6,10 @@ PRIOR GRAPH MEMORY - 1 previously verified claim(s) in Relate:
     [supported] 'DUPILUMAB works through JAK2 to reach STAT6' (recorded 2026-12-11T04:09:10Z; papers: PMID:10776786, PMID:8609418)
 
 Q1 THE PATH - how does the drug's target reach the readout?
+    Evidence review [PMID:28676638] The study reports enhanced JAK2 signaling in its experiments. OmniPath labels CBL -> JAK2 inhibitory. Treat the sign as disputed and check the study context.
     IL4R -ACTIVATES[PMID:8609418]-> JAK2 -ACTIVATES[PMID:10776786]-> STAT6
+    IL4R -> JAK2  https://pubmed.ncbi.nlm.nih.gov/8609418/
+    JAK2 -> STAT6  https://pubmed.ncbi.nlm.nih.gov/10776786/
     (2 hops, paper on every hop)
 
 Q2 THE PUSHBACK - what fights this path?
@@ -28,8 +31,10 @@ Q2 THE PUSHBACK - what fights this path?
 
 Q3 THE CLAIM CHECK - does the graph agree with a stated mechanism?
     claim: 'DUPILUMAB works through JAK1 to reach STAT6' -> supported (recorded in Relate; direct 2 hops, through JAK1 3 hops)
+      via IL4R -> JAK1 -> JAK2 -> STAT6
     claim: 'DUPILUMAB works through GATA3 to reach STAT6' -> detour (recorded in Relate; direct 2 hops, through GATA3 7 hops)
-    claim: 'DUPILUMAB works through ABAT to reach STAT6' -> no_conduit_path (recorded in Relate; direct 2 hops, through ABAT None hops)
+      via IL4R -> JAK2 -> ESR1 -> GATA3 -> CEBPB -> RUNX2 -> CREBBP -> STAT6
+    claim: 'DUPILUMAB works through ABAT to reach STAT6' -> no_conduit_path (recorded in Relate; direct 2 hops, through ABAT no path)
 
 SIGN PROPAGATION & SENSITIVITY - what if we block IL4R? (horizon 3 hops)
     Intervention (do): block IL4R -> STAT6 goes DOWN

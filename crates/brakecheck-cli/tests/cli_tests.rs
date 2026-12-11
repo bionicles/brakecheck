@@ -67,6 +67,7 @@ fn check_claims_query_and_disclaimer_placement() {
         .output()
         .expect("run check");
     let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(stdout.contains("https://pubmed.ncbi.nlm.nih.gov/"));
     assert!(
         check.status.success(),
         "check failed: {stdout} {}",
@@ -230,6 +231,8 @@ fn mcp_server_end_to_end_jsonrpc_session() {
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"brakecheck_claims","arguments":{"drug":"Dupixent"}}}"#,
             r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"brakecheck_influence","arguments":{"readout":"STAT6","max_hops":3,"top_n":5}}}"#,
             r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"brakecheck_query","arguments":{"cypher":"CREATE (:Hack {x:1})"}}}"#,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"brakecheck_check","arguments":{"drug":"Ozempic","readout":"GLP1R","direction":-1}}}"#,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"brakecheck_check","arguments":{"drug":"CODEINE","readout":"ABAT","through":["JAK1"],"write_back":false}}}"#,
         ];
         for req in requests {
             writeln!(stdin, "{req}").expect("write mcp req");
@@ -248,8 +251,17 @@ fn mcp_server_end_to_end_jsonrpc_session() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).expect("valid JSON-RPC line"))
         .collect();
-    // 9 requests with id -> 9 responses (notification produces no response).
-    assert_eq!(lines.len(), 9, "expected 9 responses, got {}", lines.len());
+    assert_eq!(lines.len(), 11);
+    let report = |i: usize| -> serde_json::Value {
+        assert_eq!(lines[i]["result"]["isError"], false);
+        serde_json::from_str(lines[i]["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(report(9)["direct_action_sign"], 1);
+    assert_eq!(report(9)["direct_direction_override"], -1);
+    let missing = report(10);
+    assert!(missing["path"].is_null());
+    assert_eq!(missing["claims"][0]["verdict"], "no_path");
+    assert!(!missing["warnings"].as_array().unwrap().is_empty());
 
     // id 1: initialize
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "brakecheck");
@@ -351,6 +363,8 @@ fn astra_regressions_end_to_end_cli_and_writable_mcp() {
             "GATA3",
             "--through",
             "JAK1",
+            "--through",
+            "CDCA4",
             "--json",
         ])
         .output()
@@ -367,6 +381,15 @@ fn astra_regressions_end_to_end_cli_and_writable_mcp() {
     assert_eq!(av["claims"][1]["verdict"], "detour");
     assert_eq!(av["claims"][1]["through_hops"], 7);
     assert_eq!(av["claims"][2]["verdict"], "supported");
+    assert_eq!(av["claims"][3]["verdict"], "no_conduit_path");
+    assert!(av["claims"][3]["witness"].is_null());
+    let path = av["claims"][1]["witness"].as_array().unwrap();
+    assert_eq!(path.len(), 8);
+    assert_eq!(path[0], "IL4R");
+    assert_eq!(path[7], "STAT6");
+    assert!(path.iter().any(|v| v == "GATA3"));
+    assert!(path.iter().enumerate().all(|(i, v)| !path[..i].contains(v)));
+    assert!(av["evidence_notes"].to_string().contains("28676638"));
 
     let abat_claims = Command::new(bin)
         .args([

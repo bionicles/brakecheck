@@ -171,10 +171,10 @@ println!("{}", serde_json::to_string_pretty(&report)?);
 cargo test --release --locked
 ```
 
-Runs 54 tests (~1 min) covering:
+The release tests cover all 4,096 directed graphs on four genes and the following cases.
 - OmniPath ingest & PMID plausibility/glued-pair cleaning across all 70,389 edges.
 - Relate constraints, `RANGE` + Lucene `FULLTEXT` indexes, Q1–Q3 (`supported`,
-  `detour`, `no_conduit_path`, `trivial_endpoint`, `no path`), closed-cycle
+  `detour`, `no_conduit_path`, `trivial_endpoint`, `no_path`), closed-cycle
   feedback polarity (`DORAMAPIMOD -> TAB1`), `Claim` + `Paper` transactional
   write-back & cross-process `recall_claims`, preserved regulatory warning
   citations (Ozempic 5 refs), and read-only checks against the shipped `store/`.
@@ -208,6 +208,28 @@ Runs 54 tests (~1 min) covering:
   layers, demo slice, and [`data/LICENSE-NOTES.md`](../data/LICENSE-NOTES.md).
 - `skill/SKILL.md`: agent operating instructions.
 - `INGEST.md`: full reproducible data ingest recipe.
+
+---
+
+## Reading a check result
+
+- A claim's `witness` lists the genes on a shortest route via the requested
+  gene. Each gene can appear only once. If the two legs share a second gene,
+  BrakeCheck tries excluding it from each leg in turn. After 64 splits the
+  solver returns an error if another split is needed. It never treats a
+  search limit as proof of absence.
+- The Rust field `CheckReport.path` is now an `Option<PathResult>`. JSON
+  returns `path: null` when a known readout is unreachable. Warnings and
+  indications still appear. Claims in this case receive `no_path`.
+- For a direct hit, `direct_action_sign` reflects the filed action.
+  A hypothetical input appears separately as `direct_direction_override`.
+- `evidence_notes` maps paper IDs to manual review notes. The first entry
+  flags [PMID 28676638](https://pubmed.ncbi.nlm.nih.gov/28676638/) because
+  the paper reports enhanced signaling while OmniPath marks the link
+  inhibitory. The model still uses the source sign. Other papers have
+  not been systematically checked.
+- Prior claims are historical records. Recheck older detours to see the
+  current verdict. Existing stored records stay intact.
 
 ---
 

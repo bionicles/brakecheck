@@ -95,7 +95,9 @@ brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene)-[:ACTIVATES]-
    - `no_conduit_path`: a direct route to the readout exists, but NO signed path
      passes through conduit X (`through_hops == null`; recorded with zero papers).
    - `trivial_endpoint`: X is already the drug's direct target or the readout itself.
-   - `no path`: no directed signed path exists from any drug target to the readout.
+   - `no_path`: no target reaches this readout. Still report drug warnings.
+   - Use the live `witness` for the gene sequence. Older saved claims may predate the simple-path check.
+   - Include any `evidence_notes` with the associated paper. These flag known disagreements.
 3. **Unknown or conflicting drug actions are uncalled:** When a drug's Open Targets
    action has no directional sign (e.g. `BINDING AGENT` on `OMIGAPIL`) or conflicts
    (`AGONIST` + `ANTAGONIST`), `ladder.direction` and `ladder.rung2` are `null`,
@@ -115,7 +117,7 @@ brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene)-[:ACTIVATES]-
    and the preserved regulatory `references` URLs/IDs alongside any candidate.
 7. **Direct 0-hop hits skip sign propagation:** When a drug directly targets the readout
    (e.g. `SEMAGLUTIDE -> GLP1R`, `CERIVASTATIN -> HMGCR`), read `direct_action_sign` (`ladder`
-   is `null`).
+   is `null`). Report `direct_direction_override` only as a hypothetical.
 8. **Disclaimer:** Prediction outputs carry the single shared line:
    `These are predictions from the published graph, not clinical claims.`
    Always scope commentary to the published wiring ("in the published OmniPath/Open Targets graph, …").

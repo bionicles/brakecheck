@@ -31,7 +31,7 @@ pub struct CheckOptions {
     /// Perturbation sign on the drug's target (`Some(-1)` blocks,
     /// `Some(1)` activates). When `None`, inferred automatically
     /// from the drug's Open Targets `TARGETS.action` edge on the
-    /// Q1 path target (falling back to `-1` if unknown).
+    /// Q1 path target (uncalled if unknown).
     pub direction: Option<i8>,
     /// Claimed conduit gene(s) to verify in Q3 ("drug works through
     /// `<gene>` to reach `<readout>`"). When empty, no new claims are
@@ -69,6 +69,8 @@ pub struct ClaimCheckReport {
     pub verdict: Verdict,
     pub direct_hops: Option<usize>,
     pub through_hops: Option<usize>,
+    #[serde(default)]
+    pub witness: Option<Vec<String>>,
     /// Whether this claim was written back to Relate:
     /// `Some(true)` = newly created, `Some(false)` = already on record,
     /// `None` = not written (`--no-write` or trivial endpoint).
@@ -132,7 +134,12 @@ pub struct CheckReport {
     pub target_actions: Vec<DrugTargetAction>,
     pub warnings: Vec<DrugWarning>,
     pub warning_badge: Option<String>,
-    pub path: PathResult,
+    /// None when no target can reach the readout. Drug context remains available.
+    pub path: Option<PathResult>,
+    #[serde(default)]
+    pub evidence_notes: std::collections::BTreeMap<String, String>,
+    /// A caller's hypothetical never changes the filed direct action.
+    pub direct_direction_override: Option<i8>,
     /// Inbound `INHIBITS` edges landing directly ON path nodes (what fights the path).
     pub brakes_landing_on_path: Vec<Brake>,
     /// Outbound `INHIBITS` edges leaving path nodes toward downstream genes.
@@ -183,30 +190,42 @@ pub fn run_check(
     let prior_claims = queries::recall_claims(conn, Some(drug), None, Some(readout), None)?;
 
     // --- Q1: shortest signed path across all targets of this drug ---
-    let path = queries::q1_path(conn, drug, readout)?
-        .ok_or_else(|| format!("no signed path found from any target of {drug} to {readout}"))?;
-    if !path.papers.iter().all(|p| !p.is_empty()) {
+    let path = queries::q1_path(conn, drug, readout)?;
+    if path
+        .as_ref()
+        .is_some_and(|p| p.papers.iter().any(String::is_empty))
+    {
         return Err("a hop on the shortest path has no paper reference".into());
     }
-
-    // --- Q2: inbound brakes + outbound inhibits + bounded short feedback cycles ---
-    let (brakes, feedback_loops) =
-        queries::q2_pushback_for_path(conn, &path, queries::FEEDBACK_MAX_HOPS)?;
-    let brakes_landing_on_path: Vec<Brake> = brakes
+    let (brakes, feedback_loops) = match &path {
+        Some(p) => queries::q2_pushback_for_path(conn, p, queries::FEEDBACK_MAX_HOPS)?,
+        None => (vec![], vec![]),
+    };
+    let (brakes_landing_on_path, outbound_inhibits) = brakes
         .iter()
-        .filter(|b| path.hops.contains(&b.to_gene))
         .cloned()
-        .collect();
-    let outbound_inhibits: Vec<Brake> = brakes
+        .partition(|b| path.as_ref().is_some_and(|p| p.hops.contains(&b.to_gene)));
+    let papers = path
         .iter()
-        .filter(|b| !path.hops.contains(&b.to_gene))
-        .cloned()
+        .flat_map(|p| &p.papers)
+        .chain(brakes.iter().map(|b| &b.paper))
+        .chain(feedback_loops.iter().flat_map(|f| &f.return_papers));
+    let evidence_notes = papers
+        .filter_map(|paper| {
+            queries::evidence_note(paper).map(|note| (paper.clone(), note.to_owned()))
+        })
         .collect();
 
     // --- Q3: claim check (only for explicit caller-supplied `--through` genes) ---
+    let targets = if opts.through.is_empty() {
+        vec![]
+    } else {
+        queries::drug_targets(conn, drug)?
+    };
     let mut claims = Vec::new();
     for through in &opts.through {
-        let (verdict, detail) = queries::q3_claim_check(conn, drug, readout, through)?;
+        let (verdict, detail) =
+            queries::check_conduit(adj, &targets, path.as_ref(), readout, through)?;
         let text = queries::claim_text(drug, readout, through);
         let written_back = if opts.write_back && verdict != Verdict::TrivialEndpoint {
             let (_t, _recorded, created) = queries::record_claim_with_detail(
@@ -228,97 +247,109 @@ pub fn run_check(
             verdict,
             direct_hops: detail.direct_hops,
             through_hops: detail.through_hops,
+            witness: detail.witness,
             written_back,
         });
     }
 
     // --- Sign propagation & edge-deletion sensitivity (skipped for 0-hop direct targets) ---
-    let target = path
-        .hops
-        .first()
-        .cloned()
-        .ok_or_else(|| format!("drug {drug} returned an empty path"))?;
+    let (direct_action_sign, ladder) = if let Some(path) = &path {
+        let target = path
+            .hops
+            .first()
+            .cloned()
+            .ok_or_else(|| format!("drug {drug} returned an empty path"))?;
 
-    // Check all Open Targets action signs filed on this target (handles multi-action drugs like dilevalol).
-    let target_signs: Vec<i8> = target_actions
-        .iter()
-        .filter(|a| a.target == target)
-        .map(|a| action_sign(a.action.as_deref()))
-        .filter(|&s| s != 0)
-        .collect();
-    let has_pos = target_signs.contains(&1);
-    let has_neg = target_signs.contains(&-1);
-    let conflicting_target_actions = has_pos && has_neg;
-    let inferred_sign = match (has_pos, has_neg) {
-        (true, false) => Some(1),
-        (false, true) => Some(-1),
-        _ => None,
-    };
+        // Check all Open Targets action signs filed on this target (handles multi-action drugs like dilevalol).
+        let target_signs: Vec<i8> = target_actions
+            .iter()
+            .filter(|a| a.target == target)
+            .map(|a| action_sign(a.action.as_deref()))
+            .filter(|&s| s != 0)
+            .collect();
+        let has_pos = target_signs.contains(&1);
+        let has_neg = target_signs.contains(&-1);
+        let conflicting_target_actions = has_pos && has_neg;
+        let inferred_sign = match (has_pos, has_neg) {
+            (true, false) => Some(1),
+            (false, true) => Some(-1),
+            _ => None,
+        };
 
-    let (direct_action_sign, ladder) = if path.is_direct() {
-        let ds = opts.direction.or(inferred_sign).unwrap_or(0);
-        (Some(ds), None)
-    } else {
-        let (direction, direction_source) = match opts.direction {
-            Some(d) => (Some(d), DirectionSource::UserOverride),
-            None => match inferred_sign {
-                Some(s) => (Some(s), DirectionSource::InferredFromAction),
-                None if conflicting_target_actions => {
-                    (None, DirectionSource::UncalledConflictingActions)
+        if path.is_direct() {
+            let ds = inferred_sign.unwrap_or(0);
+            (Some(ds), None)
+        } else {
+            let (direction, direction_source) = match opts.direction {
+                Some(d) => (Some(d), DirectionSource::UserOverride),
+                None => match inferred_sign {
+                    Some(s) => (Some(s), DirectionSource::InferredFromAction),
+                    None if conflicting_target_actions => {
+                        (None, DirectionSource::UncalledConflictingActions)
+                    }
+                    None => (None, DirectionSource::UncalledUnknownAction),
+                },
+            };
+            let direction_inferred = direction_source == DirectionSource::InferredFromAction;
+            let direction_overridden = direction_source == DirectionSource::UserOverride;
+            let horizon = path.hop_count() + queries::SLACK;
+
+            let remove_pair: Option<(String, String)> = opts.remove_edge.clone().or_else(|| {
+                if path.hops.len() >= 2 {
+                    Some((
+                        path.hops[path.hops.len() - 2].clone(),
+                        path.hops[path.hops.len() - 1].clone(),
+                    ))
+                } else {
+                    None
                 }
-                None => (None, DirectionSource::UncalledUnknownAction),
-            },
-        };
-        let direction_inferred = direction_source == DirectionSource::InferredFromAction;
-        let direction_overridden = direction_source == DirectionSource::UserOverride;
-        let horizon = path.hop_count() + queries::SLACK;
+            });
 
-        let remove_pair: Option<(String, String)> = opts.remove_edge.clone().or_else(|| {
-            if path.hops.len() >= 2 {
-                Some((
-                    path.hops[path.hops.len() - 2].clone(),
-                    path.hops[path.hops.len() - 1].clone(),
-                ))
-            } else {
-                None
-            }
-        });
+            let (rung2, rung2_plus_one, rung3, hyp_block, hyp_act) = match direction {
+                Some(dir) => {
+                    let r2 = ladder::rung2_predict(adj, &target, dir, readout, horizon);
+                    let r2_plus = ladder::rung2_predict(adj, &target, dir, readout, horizon + 1);
+                    let r3 = remove_pair.map(|(from, to)| {
+                        ladder::rung3_counterfactual(
+                            adj,
+                            &target,
+                            dir,
+                            readout,
+                            (&from, &to),
+                            horizon,
+                        )
+                    });
+                    (Some(r2), Some(r2_plus), r3, None, None)
+                }
+                None => {
+                    // Unknown or conflicting action without user override: do NOT silently
+                    // assume blockade; expose two explicitly labeled hypotheticals instead.
+                    let hb = ladder::rung2_predict(adj, &target, -1, readout, horizon);
+                    let ha = ladder::rung2_predict(adj, &target, 1, readout, horizon);
+                    (None, None, None, Some(hb), Some(ha))
+                }
+            };
 
-        let (rung2, rung2_plus_one, rung3, hyp_block, hyp_act) = match direction {
-            Some(dir) => {
-                let r2 = ladder::rung2_predict(adj, &target, dir, readout, horizon);
-                let r2_plus = ladder::rung2_predict(adj, &target, dir, readout, horizon + 1);
-                let r3 = remove_pair.map(|(from, to)| {
-                    ladder::rung3_counterfactual(adj, &target, dir, readout, (&from, &to), horizon)
-                });
-                (Some(r2), Some(r2_plus), r3, None, None)
-            }
-            None => {
-                // Unknown or conflicting action without user override: do NOT silently
-                // assume blockade; expose two explicitly labeled hypotheticals instead.
-                let hb = ladder::rung2_predict(adj, &target, -1, readout, horizon);
-                let ha = ladder::rung2_predict(adj, &target, 1, readout, horizon);
-                (None, None, None, Some(hb), Some(ha))
-            }
-        };
-
-        (
-            None,
-            Some(LadderReport {
-                target,
-                direction,
-                direction_source,
-                direction_inferred,
-                direction_overridden,
-                conflicting_target_actions,
-                horizon,
-                rung2,
-                rung2_plus_one,
-                rung3,
-                hypothetical_if_blocked: hyp_block,
-                hypothetical_if_activated: hyp_act,
-            }),
-        )
+            (
+                None,
+                Some(LadderReport {
+                    target,
+                    direction,
+                    direction_source,
+                    direction_inferred,
+                    direction_overridden,
+                    conflicting_target_actions,
+                    horizon,
+                    rung2,
+                    rung2_plus_one,
+                    rung3,
+                    hypothetical_if_blocked: hyp_block,
+                    hypothetical_if_activated: hyp_act,
+                }),
+            )
+        }
+    } else {
+        (None, None)
     };
 
     Ok(CheckReport {
@@ -337,6 +368,8 @@ pub fn run_check(
         feedback_loops,
         claims,
         prior_claims,
+        evidence_notes,
+        direct_direction_override: direct_action_sign.and(opts.direction),
         direct_action_sign,
         ladder,
         disclaimer: crate::DISCLAIMER.to_string(),

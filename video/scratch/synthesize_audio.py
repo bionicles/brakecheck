@@ -2,7 +2,7 @@
 """Synthesize per-sentence narration MP3s for BrakeCheck via Cartesia Sonic-3.
 
 Reads `CARTESIA_API_KEY` from the environment (never stored in code) and
-writes `video/audio/s00.mp3 .. sNN.mp3` matching `scratch/sentences.json`.
+writes `video/audio/contest/s00.mp3 .. sNN.mp3` matching `scratch/sentences.json`.
 Uses Cartesia Sonic-3's native `generation_config.emotion` per sentence so
 captions stay clean while narration has natural, curated delivery.
 
@@ -34,32 +34,23 @@ TTS_URL = "https://api.cartesia.ai/tts/bytes"
 # skeptical, contemplative, determined.
 SENTENCE_DELIVERY = {
     0: ("curious", 1.00),
-    1: ("confident", 1.02),
-    2: ("confident", 1.02),
-    3: ("confident", 1.03),
-    4: ("excited", 1.04),
-    5: ("neutral", 1.03),
-    6: ("confident", 1.02),
-    7: ("curious", 1.02),
-    8: ("skeptical", 1.01),
-    9: ("confident", 1.02),
-    10: ("confident", 1.02),
-    11: ("skeptical", 1.00),
-    12: ("confident", 1.02),
-    13: ("excited", 1.03),
-    14: ("calm", 0.98),
-    15: ("confident", 1.02),
-    16: ("excited", 1.04),
-    17: ("calm", 0.99),
-    18: ("contemplative", 0.99),
-    19: ("confident", 1.02),
-    20: ("skeptical", 1.00),
-    21: ("confident", 1.02),
-    22: ("confident", 1.02),
-    23: ("excited", 1.03),
-    24: ("determined", 1.02),
-    25: ("confident", 1.02),
-    26: ("calm", 0.96),
+    1: ("curious", 1.00),
+    2: ("confident", 1.00),
+    3: ("neutral", 1.00),
+    4: ("curious", 1.00),
+    5: ("skeptical", 1.00),
+    6: ("skeptical", 1.00),
+    7: ("confident", 1.00),
+    8: ("calm", 1.00),
+    9: ("confident", 1.00),
+    10: ("excited", 1.00),
+    11: ("confident", 1.00),
+    12: ("confident", 1.00),
+    13: ("confident", 1.00),
+    14: ("contemplative", 1.00),
+    15: ("confident", 1.00),
+    16: ("excited", 1.00),
+    17: ("confident", 1.00),
 }
 
 # Spoken-only pronunciation cleanup (never alters on-screen captions).
@@ -128,9 +119,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--voice", default=DEFAULT_VOICE_ID, help="Cartesia voice UUID")
     ap.add_argument("--model", default=DEFAULT_MODEL, help="Cartesia model_id (default: sonic-3)")
-    ap.add_argument("--out-dir", default="audio", help="Output directory (default: audio)")
+    ap.add_argument("--out-dir", default="audio/contest", help="Output directory (default: audio)")
     ap.add_argument("--only", default="", help="Comma-separated sentence indices to synthesize")
-    ap.add_argument("--speed-scale", type=float, default=1.14, help="Global speed multiplier (default: 1.14, keeps total runtime cleanly under 3 minutes)")
+    ap.add_argument("--speed-scale", type=float, default=1.14, help="Global speed multiplier (default: 1.14, keeps total runtime cleanly under 2 minutes)")
     args = ap.parse_args()
 
     api_key = os.environ.get("CARTESIA_API_KEY", "").strip()
