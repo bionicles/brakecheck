@@ -56,7 +56,9 @@
 //! let report = check::run_check(&mut conn, &adj, None, &opts)?;
 //! println!("Path: {}", report.path.format());
 //! if let Some(l) = &report.ladder {
-//!     println!("Sign propagation: {}", l.rung2.prediction);
+//!     if let Some(r2) = &l.rung2 {
+//!         println!("Sign propagation: {}", r2.prediction);
+//!     }
 //! }
 //! println!("{}", report.disclaimer);
 //! # Ok(())

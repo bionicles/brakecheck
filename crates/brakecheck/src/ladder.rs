@@ -1,19 +1,22 @@
-//! Qualitative sign propagation and edge-deletion sensitivity analysis
-//! (inspired by Pearl's intervention and counterfactual rungs) over the
-//! signed gene network loaded directly from Relate (or from an edge file
-//! for standalone tests).
+//! Qualitative sign propagation, edge-deletion sensitivity, and exact
+//! bounded simple-path inverse pre-image over the signed gene network
+//! loaded directly from Relate (or from an edge file for standalone tests).
 //!
-//! - **Sign propagation (`rung2_predict`)** — perturb a node up (`+1`)
-//!   or down (`-1`) and multiply edge signs along all simple signed paths
-//!   to the readout within `max_hops`. If all paths agree, that is the
-//!   prediction; if paths disagree, the answer is `ambiguous`.
-//! - **Edge-deletion sensitivity (`rung3_counterfactual`)** — re-run
-//!   sign propagation with one edge virtually removed to test whether the
-//!   prediction depends on a single link or is carried by backup routes.
-//! - **Inverse pre-image (`preimage`)** — walk the reversed graph out of
-//!   a readout to find every gene that can reach it along simple signed
-//!   paths, deterministically ordered across runs, recording shortest
-//!   witnesses per sign and the hop margin to the nearest opposing route.
+//! Algorithm guarantee:
+//! Both forward [`rung2_predict`] and inverse [`preimage`] use the same
+//! canonicalized exact shortest-simple-path solver:
+//! 1. Reverse walk BFS from the readout computes the exact minimum walk
+//!    distance `walk_dist[(node, sign)]` (an admissible lower bound on any
+//!    simple path of that sign).
+//! 2. If the reconstructed shortest walk for `(node, sign)` has no repeated
+//!    vertices, it is provably a shortest simple path.
+//! 3. Only when the shortest walk repeats a vertex does the solver run
+//!    exact iterative-deepening DFS (IDDFS) pruned by `walk_dist`, finding
+//!    the exact minimum-length simple path (or proving none exists within
+//!    `max_hops`).
+//!
+//! Consequently, forward and inverse searches always agree on reachable
+//! signs and shortest distances, regardless of input edge ordering.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -21,6 +24,7 @@ use std::path::Path;
 use relate::Connection;
 use serde::{Deserialize, Serialize};
 
+use crate::manifest::sha256_hex;
 use crate::omnipath::EdgeFile;
 use crate::store::{rows_as_maps, value_as_int, value_as_str};
 use crate::Result;
@@ -64,11 +68,33 @@ pub fn weights_from_file(file: &EdgeFile) -> EdgeWeights {
     w
 }
 
+/// Canonical SHA-256 fingerprint of the actual analyzed signed graph
+/// (sorted by `(source, target, sign, paper)`), independent of working
+/// directory, HashMap iteration order, or external file paths.
+pub fn fingerprint_graph(adj: &Adj) -> String {
+    let mut edges: Vec<(&str, &str, i8, &str)> = Vec::new();
+    for (src, outs) in adj {
+        for (dst, sign, paper) in outs {
+            edges.push((src.as_str(), dst.as_str(), *sign, paper.as_str()));
+        }
+    }
+    edges.sort_unstable();
+    let mut buf = Vec::with_capacity(edges.len() * 32);
+    for (src, dst, sign, paper) in edges {
+        buf.extend_from_slice(src.as_bytes());
+        buf.push(b'\t');
+        buf.extend_from_slice(if sign < 0 { b"-" } else { b"+" });
+        buf.push(b'\t');
+        buf.extend_from_slice(dst.as_bytes());
+        buf.push(b'\t');
+        buf.extend_from_slice(paper.as_bytes());
+        buf.push(b'\n');
+    }
+    sha256_hex(&buf)
+}
+
 /// Load the signed gene network AND per-edge independent source counts
 /// directly from the Relate store via one ordered Cypher query.
-///
-/// Edges per node are ordered deterministically by `(target, sign, paper)`
-/// so traversals and witnesses are 100% reproducible across processes.
 pub fn load_graph_from_store(conn: &mut Connection) -> Result<(Adj, EdgeWeights)> {
     let res = conn.query(
         "MATCH (a:Gene)-[r:ACTIVATES|INHIBITS]->(b:Gene) \
@@ -111,87 +137,345 @@ pub fn load_graph_from_store(conn: &mut Connection) -> Result<(Adj, EdgeWeights)
 /// hop, starting with the first hop's target gene.
 pub type Witness = Vec<(String, i8, String)>;
 
-/// One BFS state: a gene plus the accumulated sign product of the
-/// path that reached it.
-type State = (String, i8);
+// ---------------------------------------------------------------------
+// Compact canonical graph & exact bounded shortest simple-path solver
+// ---------------------------------------------------------------------
 
-/// `parent[state] = (node one step closer to the origin, that node's
-/// sign, the edge sign of the step, its paper)`; the origin's parent
-/// is `None`.
-type ParentMap = HashMap<State, Option<(String, i8, i8, String)>>;
+#[derive(Clone)]
+struct CompactEdge {
+    to: usize,
+    sign: i8,
+    paper: String,
+}
 
-/// True if `candidate` already appears on the ancestor chain ending at
-/// `state`, guaranteeing every discovered witness is a simple path
-/// (no repeated vertices like `TBK1 -> RIPK1 -> TBK1`).
-fn on_ancestor_chain(parent: &ParentMap, start: &State, candidate: &str) -> bool {
-    if start.0 == candidate {
-        return true;
+struct CompactGraph {
+    names: Vec<String>,
+    id_of: HashMap<String, usize>,
+    fwd: Vec<Vec<CompactEdge>>,
+    rev: Vec<Vec<CompactEdge>>,
+}
+
+impl CompactGraph {
+    fn from_adj(adj: &Adj) -> Self {
+        let mut name_set: HashSet<&str> = HashSet::new();
+        for (src, outs) in adj {
+            name_set.insert(src.as_str());
+            for (dst, _, _) in outs {
+                name_set.insert(dst.as_str());
+            }
+        }
+        let mut names: Vec<String> = name_set.into_iter().map(str::to_string).collect();
+        names.sort_unstable();
+        let id_of: HashMap<String, usize> = names
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), i))
+            .collect();
+        let n = names.len();
+        let mut fwd: Vec<Vec<CompactEdge>> = vec![Vec::new(); n];
+        let mut rev: Vec<Vec<CompactEdge>> = vec![Vec::new(); n];
+
+        for (src, outs) in adj {
+            let u = id_of[src];
+            for (dst, sign, paper) in outs {
+                let v = id_of[dst];
+                fwd[u].push(CompactEdge {
+                    to: v,
+                    sign: *sign,
+                    paper: paper.clone(),
+                });
+                rev[v].push(CompactEdge {
+                    to: u,
+                    sign: *sign,
+                    paper: paper.clone(),
+                });
+            }
+        }
+        // Sort canonically so traversal is 100% invariant to input edge order.
+        for edges in &mut fwd {
+            edges.sort_by(|a, b| {
+                a.to.cmp(&b.to)
+                    .then(a.sign.cmp(&b.sign))
+                    .then(a.paper.cmp(&b.paper))
+            });
+        }
+        for edges in &mut rev {
+            edges.sort_by(|a, b| {
+                a.to.cmp(&b.to)
+                    .then(a.sign.cmp(&b.sign))
+                    .then(a.paper.cmp(&b.paper))
+            });
+        }
+        CompactGraph {
+            names,
+            id_of,
+            fwd,
+            rev,
+        }
     }
-    let mut cur = start;
-    while let Some(Some((prev_node, prev_sign, _, _))) = parent.get(cur) {
-        if prev_node == candidate {
+}
+
+#[inline]
+fn sign_idx(sign: i8) -> usize {
+    if sign > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Step in the reverse-walk parent table: moving forward from `u` takes edge
+/// `u -> next_node` with `edge_sign` and `paper`, landing in `next_sign_idx`.
+#[derive(Clone)]
+struct WalkParent {
+    next_node: usize,
+    next_sign_idx: usize,
+    edge_sign: i8,
+    paper: String,
+}
+
+struct ReverseWalkBounds {
+    /// `walk_dist[u * 2 + sign_idx(s)]` = minimum walk length from `u` to
+    /// `readout` with net path sign `s` (not passing through `readout` early),
+    /// or `u8::MAX` if `> max_hops`.
+    dist: Vec<u8>,
+    parent: Vec<Option<WalkParent>>,
+}
+
+/// Reverse walk BFS out of `readout_id` up to `max_hops`.
+/// Computes an exact admissible lower bound on simple-path length to `readout_id`
+/// for every `(node, sign)` pair, plus a shortest walk parent pointer.
+fn reverse_walk_bfs(
+    g: &CompactGraph,
+    readout_id: usize,
+    max_hops: usize,
+    skip_edge: Option<(usize, usize)>,
+) -> ReverseWalkBounds {
+    let n_states = g.names.len() * 2;
+    let mut dist = vec![u8::MAX; n_states];
+    let mut parent: Vec<Option<WalkParent>> = vec![None; n_states];
+    let mut queue: VecDeque<(usize, usize, u8)> = VecDeque::new();
+
+    let start_sidx = sign_idx(1);
+    dist[readout_id * 2 + start_sidx] = 0;
+    queue.push_back((readout_id, start_sidx, 0));
+
+    while let Some((cur, cur_sidx, d)) = queue.pop_front() {
+        if (d as usize) >= max_hops || d == u8::MAX - 1 {
+            continue;
+        }
+        // Simple paths ending at `readout_id` never visit `readout_id` earlier,
+        // so do not expand further backward through `readout_id` once d > 0.
+        if cur == readout_id && d > 0 {
+            continue;
+        }
+        let cur_sign: i8 = if cur_sidx == 1 { 1 } else { -1 };
+        for edge in &g.rev[cur] {
+            let prev = edge.to;
+            // Forward edge is `prev -> cur`.
+            if let Some((sf, st)) = skip_edge {
+                if prev == sf && cur == st {
+                    continue;
+                }
+            }
+            let new_sign = cur_sign * edge.sign;
+            let new_sidx = sign_idx(new_sign);
+            let slot = prev * 2 + new_sidx;
+            if dist[slot] != u8::MAX {
+                continue;
+            }
+            let nd = d + 1;
+            dist[slot] = nd;
+            parent[slot] = Some(WalkParent {
+                next_node: cur,
+                next_sign_idx: cur_sidx,
+                edge_sign: edge.sign,
+                paper: edge.paper.clone(),
+            });
+            queue.push_back((prev, new_sidx, nd));
+        }
+    }
+
+    ReverseWalkBounds { dist, parent }
+}
+
+/// Attempt to reconstruct the shortest walk from `(start_id, target_sign)`
+/// to `readout_id`. Returns `Some(witness)` iff that walk is already a simple
+/// path (no repeated vertices), in which case it is provably a shortest simple
+/// path.
+fn try_reconstruct_simple_walk(
+    g: &CompactGraph,
+    bounds: &ReverseWalkBounds,
+    start_id: usize,
+    readout_id: usize,
+    target_sign: i8,
+) -> Option<Witness> {
+    let mut visited_small: Vec<usize> = Vec::with_capacity(8);
+    visited_small.push(start_id);
+    let mut witness: Witness = Vec::new();
+
+    let mut cur = start_id;
+    let mut sidx = sign_idx(target_sign);
+    while let Some(step) = &bounds.parent[cur * 2 + sidx] {
+        if visited_small.contains(&step.next_node) {
+            return None;
+        }
+        visited_small.push(step.next_node);
+        witness.push((
+            g.names[step.next_node].clone(),
+            step.edge_sign,
+            step.paper.clone(),
+        ));
+        cur = step.next_node;
+        sidx = step.next_sign_idx;
+        if cur == readout_id && sidx == sign_idx(1) {
+            break;
+        }
+    }
+    if cur == readout_id {
+        Some(witness)
+    } else {
+        None
+    }
+}
+
+/// Depth-limited exact simple-path DFS pruned by the admissible reverse-walk
+/// lower bound `bounds.dist`.
+#[allow(clippy::too_many_arguments)]
+fn iddfs_simple_path(
+    g: &CompactGraph,
+    u: usize,
+    cur_sign: i8,
+    target_sign: i8,
+    readout_id: usize,
+    rem: usize,
+    bounds: &ReverseWalkBounds,
+    skip_edge: Option<(usize, usize)>,
+    on_path: &mut [bool],
+    stack: &mut Vec<(usize, i8, usize)>,
+) -> bool {
+    if rem == 0 {
+        return u == readout_id && cur_sign == target_sign;
+    }
+    let need = target_sign * cur_sign;
+    if (bounds.dist[u * 2 + sign_idx(need)] as usize) > rem {
+        return false;
+    }
+    if rem == 1 {
+        for (ei, edge) in g.fwd[u].iter().enumerate() {
+            if edge.to != readout_id {
+                continue;
+            }
+            if let Some((sf, st)) = skip_edge {
+                if u == sf && edge.to == st {
+                    continue;
+                }
+            }
+            if cur_sign * edge.sign == target_sign {
+                stack.push((edge.to, edge.sign, ei));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    let next_rem = rem - 1;
+    for (ei, edge) in g.fwd[u].iter().enumerate() {
+        let v = edge.to;
+        if v == readout_id || on_path[v] {
+            continue;
+        }
+        if let Some((sf, st)) = skip_edge {
+            if u == sf && v == st {
+                continue;
+            }
+        }
+        let next_sign = cur_sign * edge.sign;
+        let next_need = target_sign * next_sign;
+        if (bounds.dist[v * 2 + sign_idx(next_need)] as usize) > next_rem {
+            continue;
+        }
+        on_path[v] = true;
+        stack.push((v, edge.sign, ei));
+        let hit = iddfs_simple_path(
+            g,
+            v,
+            next_sign,
+            target_sign,
+            readout_id,
+            next_rem,
+            bounds,
+            skip_edge,
+            on_path,
+            stack,
+        );
+        on_path[v] = false;
+        if hit {
             return true;
         }
-        cur = match parent.get_key_value(&(prev_node.clone(), *prev_sign)) {
-            Some((k, _)) => k,
-            None => break,
-        };
+        stack.pop();
     }
     false
 }
 
-/// Deterministic simple-path breadth-first search over `(node, sign)`
-/// states out of `origin` (starting sign `direction`), up to `max_hops`,
-/// optionally skipping a single directed edge `skip_edge` without cloning
-/// the graph.
-fn sign_bfs(
-    adj: &Adj,
-    origin: &str,
-    direction: i8,
+/// Find an exact shortest simple path from `start_id` to `readout_id` with net
+/// path sign `target_sign` within `max_hops`, or `None` if no simple path exists.
+#[allow(clippy::too_many_arguments)]
+fn exact_shortest_simple_path(
+    g: &CompactGraph,
+    bounds: &ReverseWalkBounds,
+    start_id: usize,
+    readout_id: usize,
+    target_sign: i8,
     max_hops: usize,
-    skip_edge: Option<(&str, &str)>,
-) -> ParentMap {
-    let mut parent: ParentMap = HashMap::new();
-    let start_state: State = (origin.to_string(), direction);
-    parent.insert(start_state.clone(), None);
-    let mut seen: HashSet<State> = HashSet::new();
-    seen.insert(start_state);
-    let mut frontier: VecDeque<(String, i8, usize)> = VecDeque::new();
-    frontier.push_back((origin.to_string(), direction, 0));
-
-    while let Some((node, sign, hops)) = frontier.pop_front() {
-        if hops >= max_hops {
-            continue;
-        }
-        if let Some(outs) = adj.get(&node) {
-            let cur_state = (node.clone(), sign);
-            for (target, edge_sign, paper) in outs {
-                if let Some((skip_from, skip_to)) = skip_edge {
-                    if node == skip_from && target == skip_to {
-                        continue;
-                    }
-                }
-                let new_sign = sign * edge_sign;
-                let state: State = (target.clone(), new_sign);
-                if seen.contains(&state) {
-                    continue;
-                }
-                // Enforce simple paths (no vertex revisited along the witness).
-                if on_ancestor_chain(&parent, &cur_state, target) {
-                    continue;
-                }
-                seen.insert(state.clone());
-                parent.insert(state, Some((node.clone(), sign, *edge_sign, paper.clone())));
-                frontier.push_back((target.clone(), new_sign, hops + 1));
+    skip_edge: Option<(usize, usize)>,
+    on_path: &mut [bool],
+) -> Option<Witness> {
+    let lb = bounds.dist[start_id * 2 + sign_idx(target_sign)];
+    if lb == u8::MAX || (lb as usize) > max_hops {
+        return None;
+    }
+    // Fast path (~99%+ of pairs): shortest walk is already simple -> provably optimal!
+    if let Some(simple_walk) =
+        try_reconstruct_simple_walk(g, bounds, start_id, readout_id, target_sign)
+    {
+        return Some(simple_walk);
+    }
+    // Exact fallback: iterative deepening DFS from `lb..=max_hops` with admissible pruning.
+    let mut stack: Vec<(usize, i8, usize)> = Vec::with_capacity(max_hops);
+    on_path[start_id] = true;
+    let mut found: Option<Witness> = None;
+    for limit in (lb as usize)..=max_hops {
+        stack.clear();
+        if iddfs_simple_path(
+            g,
+            start_id,
+            1,
+            target_sign,
+            readout_id,
+            limit,
+            bounds,
+            skip_edge,
+            on_path,
+            &mut stack,
+        ) {
+            let mut witness: Witness = Vec::with_capacity(stack.len());
+            let mut prev = start_id;
+            for &(v, sign, ei) in &stack {
+                let paper = g.fwd[prev][ei].paper.clone();
+                witness.push((g.names[v].clone(), sign, paper));
+                prev = v;
             }
+            found = Some(witness);
+            break;
         }
     }
-    parent
+    on_path[start_id] = false;
+    found
 }
 
 /// All signs by which `start` (set to `direction`) can reach
-/// `readout` within `max_hops` along simple paths, with one shortest
-/// witness path per sign.
+/// `readout` within `max_hops` along exact shortest simple paths.
 fn reachable_signs(
     adj: &Adj,
     start: &str,
@@ -200,25 +484,39 @@ fn reachable_signs(
     max_hops: usize,
     skip_edge: Option<(&str, &str)>,
 ) -> (HashSet<i8>, BTreeMap<i8, Witness>) {
-    let parent = sign_bfs(adj, start, direction, max_hops, skip_edge);
+    if start == readout {
+        let mut signs = HashSet::new();
+        signs.insert(direction);
+        let mut witnesses = BTreeMap::new();
+        witnesses.insert(direction, Vec::new());
+        return (signs, witnesses);
+    }
+
+    let g = CompactGraph::from_adj(adj);
+    let (Some(&start_id), Some(&readout_id)) = (g.id_of.get(start), g.id_of.get(readout)) else {
+        return (HashSet::new(), BTreeMap::new());
+    };
+    let skip_ids = skip_edge.and_then(|(sf, st)| Some((*g.id_of.get(sf)?, *g.id_of.get(st)?)));
+    let bounds = reverse_walk_bfs(&g, readout_id, max_hops, skip_ids);
+    let mut on_path = vec![false; g.names.len()];
 
     let mut signs: HashSet<i8> = HashSet::new();
-    for (node, sign) in parent.keys() {
-        if node == readout {
-            signs.insert(*sign);
-        }
-    }
     let mut witnesses: BTreeMap<i8, Witness> = BTreeMap::new();
-    for sign in &signs {
-        let mut path: Witness = Vec::new();
-        let mut state: State = (readout.to_string(), *sign);
-        while let Some(Some((prev_node, prev_sign, edge_sign, paper))) = parent.get(&state).cloned()
-        {
-            path.push((state.0.clone(), edge_sign, paper));
-            state = (prev_node, prev_sign);
+    for path_sign in [-1i8, 1i8] {
+        if let Some(w) = exact_shortest_simple_path(
+            &g,
+            &bounds,
+            start_id,
+            readout_id,
+            path_sign,
+            max_hops,
+            skip_ids,
+            &mut on_path,
+        ) {
+            let net = direction * path_sign;
+            signs.insert(net);
+            witnesses.insert(net, w);
         }
-        path.reverse();
-        witnesses.insert(*sign, path);
     }
     (signs, witnesses)
 }
@@ -263,7 +561,7 @@ fn predict_inner(
 }
 
 /// Perturb `node` to `direction` (`+1` up, `-1` down) and predict
-/// `readout` within `max_hops` by qualitative sign propagation.
+/// `readout` within `max_hops` by exact bounded simple-path sign propagation.
 pub fn rung2_predict(
     adj: &Adj,
     node: &str,
@@ -280,13 +578,19 @@ pub struct Counterfactual {
     pub before: Prediction,
     pub after: Prediction,
     pub removed_edge: (String, String),
+    /// Whether at least one directed signed edge `removed_edge.0 -> removed_edge.1`
+    /// actually existed in the analyzed network.
+    pub edge_existed: bool,
     /// "path vanishes" / "prediction flips" / "ambiguity resolves" /
-    /// "ambiguity appears" / "unchanged"
+    /// "ambiguity appears" / "unchanged" / "edge_not_found"
     pub verdict: String,
 }
 
 /// Re-run sign propagation with edge `remove` = `(from, to)`
 /// virtually deleted during traversal (never mutates `adj` or the store).
+/// If no directed edge `from -> to` exists in `adj`, reports
+/// `verdict = "edge_not_found"` and `edge_existed = false` rather than
+/// falsely claiming `"unchanged"` with a backup route.
 pub fn rung3_counterfactual(
     adj: &Adj,
     node: &str,
@@ -296,6 +600,19 @@ pub fn rung3_counterfactual(
     max_hops: usize,
 ) -> Counterfactual {
     let before = predict_inner(adj, node, direction, readout, max_hops, None);
+    let edge_existed = adj
+        .get(remove.0)
+        .is_some_and(|outs| outs.iter().any(|(d, _, _)| d == remove.1));
+    if !edge_existed {
+        return Counterfactual {
+            after: before.clone(),
+            before,
+            removed_edge: (remove.0.to_string(), remove.1.to_string()),
+            edge_existed: false,
+            verdict: "edge_not_found".to_string(),
+        };
+    }
+
     let after = predict_inner(adj, node, direction, readout, max_hops, Some(remove));
     let (b, a) = (before.prediction.as_str(), after.prediction.as_str());
     let verdict = if b != "no path" && a == "no path" {
@@ -314,6 +631,7 @@ pub fn rung3_counterfactual(
         before,
         after,
         removed_edge: (remove.0.to_string(), remove.1.to_string()),
+        edge_existed: true,
         verdict,
     }
 }
@@ -363,8 +681,7 @@ pub fn witness_min_sources(start: &str, witness: &Witness, weights: &EdgeWeights
 }
 
 /// The graph with every edge flipped, sorted deterministically by
-/// `(source, sign, paper)` so BFS tie-breaking and witness paths are
-/// 100% reproducible across processes.
+/// `(source, sign, paper)`.
 pub fn reverse_adj(adj: &Adj) -> Adj {
     let mut radj: Adj = HashMap::new();
     for (src, outs) in adj {
@@ -384,12 +701,12 @@ pub fn reverse_adj(adj: &Adj) -> Adj {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Influence {
     pub gene: String,
-    /// Net signs of the gene's paths to the readout, sorted:
+    /// Net signs of the gene's simple paths to the readout, sorted:
     /// `[1]` activates only, `[-1]` inhibits only, `[-1, 1]` both.
     pub signs: Vec<i8>,
-    /// Shortest distance in hops, over all signs.
+    /// Exact shortest simple-path distance in hops, over all signs.
     pub distance: usize,
-    /// One shortest simple-path witness per sign, in `Witness` form:
+    /// One exact shortest simple-path witness per sign, in `Witness` form:
     /// format with `format_witness(gene, w)` to print `gene -> ... -> readout`.
     pub witnesses: BTreeMap<i8, Witness>,
 }
@@ -450,51 +767,70 @@ pub fn filter_genes(adj: &Adj, keep: &dyn Fn(&str) -> bool) -> Adj {
 }
 
 /// The inverse problem: every gene that can reach `readout` along
-/// simple signed edges within `max_hops`, the net sign(s) of its routes,
-/// its shortest distance, and one deterministic shortest simple-path
-/// witness per sign.
+/// exact shortest simple signed paths within `max_hops`, the net
+/// sign(s) of its routes, its exact shortest distance, and one
+/// deterministic shortest simple-path witness per sign.
 pub fn preimage(adj: &Adj, readout: &str, max_hops: usize) -> Preimage {
-    let radj = reverse_adj(adj);
-    let parent = sign_bfs(&radj, readout, 1, max_hops, None);
+    let g = CompactGraph::from_adj(adj);
+    let Some(&readout_id) = g.id_of.get(readout) else {
+        return Preimage {
+            readout: readout.to_string(),
+            genes: BTreeMap::new(),
+        };
+    };
 
-    let mut signs_by_gene: BTreeMap<String, Vec<i8>> = BTreeMap::new();
-    for (node, sign) in parent.keys() {
-        if node != readout {
-            signs_by_gene.entry(node.clone()).or_default().push(*sign);
-        }
-    }
-
+    let bounds = reverse_walk_bfs(&g, readout_id, max_hops, None);
+    let mut on_path = vec![false; g.names.len()];
     let mut genes: BTreeMap<String, Influence> = BTreeMap::new();
-    for (gene, mut signs) in signs_by_gene {
-        signs.sort_unstable();
-        signs.dedup();
+
+    for u in 0..g.names.len() {
+        if u == readout_id {
+            continue;
+        }
+        let d_neg = bounds.dist[u * 2];
+        let d_pos = bounds.dist[u * 2 + 1];
+        if (d_neg == u8::MAX || (d_neg as usize) > max_hops)
+            && (d_pos == u8::MAX || (d_pos as usize) > max_hops)
+        {
+            continue;
+        }
+        let mut signs: Vec<i8> = Vec::new();
         let mut witnesses: BTreeMap<i8, Witness> = BTreeMap::new();
-        for &sign in &signs {
-            let mut witness: Witness = Vec::new();
-            let mut state: State = (gene.clone(), sign);
-            while let Some(Some((next_node, next_sign, edge_sign, paper))) =
-                parent.get(&state).cloned()
-            {
-                witness.push((next_node.clone(), edge_sign, paper));
-                state = (next_node, next_sign);
+        for path_sign in [-1i8, 1i8] {
+            if let Some(w) = exact_shortest_simple_path(
+                &g,
+                &bounds,
+                u,
+                readout_id,
+                path_sign,
+                max_hops,
+                None,
+                &mut on_path,
+            ) {
+                signs.push(path_sign);
+                witnesses.insert(path_sign, w);
             }
-            witnesses.insert(sign, witness);
+        }
+        if signs.is_empty() {
+            continue;
         }
         let distance = witnesses
             .values()
-            .map(|w| w.len())
+            .map(Vec::len)
             .min()
             .expect("a reached gene has a witness");
+        let name = g.names[u].clone();
         genes.insert(
-            gene.clone(),
+            name.clone(),
             Influence {
-                gene,
+                gene: name,
                 signs,
                 distance,
                 witnesses,
             },
         );
     }
+
     Preimage {
         readout: readout.to_string(),
         genes,

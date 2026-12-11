@@ -3,14 +3,18 @@ BrakeCheck: what connects, and what fights back.
 Usage: brakecheck-cli [OPTIONS] <COMMAND>
 
 Commands:
-  fetch  Download OmniPath + Open Targets into data files
-  load   Build the store from the edge list and add the drug layer
-  check  Run the scripted demo for one drug / readout pair
-  query  Run one Cypher query against the store and print its rows
-  help   Print this message or the help of the given subcommand(s)
+  fetch      Download OmniPath + Open Targets into data files (atomic writes), or re-ingest an existing raw OmniPath TSV offline via --from-tsv
+  load       Build the indexed Relate store from the edge list, drug layer, safety warnings, GTEx tissues, and cleaned aliases
+  check      Check a drug against a disease readout (Q1–Q3 + graph memory + sign propagation + safety warnings). --drug, --readout, and --through may repeat
+  claims     Recall previously verified mechanism claims persisted in Relate's graph memory
+  query      Run one Cypher query against the Relate store and print its rows
+  find       Look a drug, gene or disease name up in the Relate store (synonyms, trade names, previous symbols, near-spellings)
+  influence  Find every gene that can reach a readout (the inverse problem) and rank candidate drugs. --readout may repeat; each readout gets its own folder (or JSON summary with --json)
+  mcp        Run a stdio JSON-RPC 2.0 MCP server for AI agents (Claude, Cursor, etc.)
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
-      --store <STORE>  Relate directory store [default: store]
-      --edges <EDGES>  Signed edge file (the ladder reads it; load builds from it) [default: data/edges.json]
+      --store <STORE>  Relate directory store [default: store, or $BRAKECHECK_STORE]
+      --edges <EDGES>  Signed edge file (used by `load`, and as a fallback in store-free `--no-drugs` runs) [default: data/edges.json]
   -h, --help           Print help
   -V, --version        Print version

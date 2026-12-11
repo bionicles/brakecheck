@@ -31,7 +31,7 @@ use crate::store::{
     params, rows_as_maps, str_value, value_as_int, value_as_str, value_as_string_list,
 };
 use crate::tissue::TissueMap;
-use crate::warnings::{deduplicate_warnings, DrugWarning};
+use crate::warnings::{deduplicate_warnings, DrugWarning, WarningReference};
 use crate::Result;
 
 /// A claimed conduit may add at most this many hops over the shortest
@@ -328,8 +328,13 @@ pub struct FeedbackLoop {
     pub return_rels: Vec<String>,
     /// Return path papers per hop.
     pub return_papers: Vec<String>,
-    /// Net sign of the return route (`-1` negative feedback, `+1` positive feedback).
+    /// Net sign of the forward Q1 path segment (`to -> ... -> from`).
+    pub forward_sign: i8,
+    /// Net sign of the return leg (`from -> ... -> to`).
     pub return_sign: i8,
+    /// Net polarity of the closed cycle (`forward_sign * return_sign`):
+    /// `-1` = negative feedback cycle, `+1` = positive feedback cycle.
+    pub cycle_sign: i8,
 }
 
 impl FeedbackLoop {
@@ -343,13 +348,14 @@ impl FeedbackLoop {
             rels: self.return_rels.clone(),
             papers: self.return_papers.clone(),
         };
-        let kind = if self.return_sign < 0 {
-            "negative"
+        let cycle_kind = if self.cycle_sign < 0 {
+            "negative feedback cycle"
         } else {
-            "positive"
+            "positive feedback cycle"
         };
+        let ret_sign = if self.return_sign < 0 { "-1" } else { "+1" };
         format!(
-            "{} ({} hop{}, {kind} return)",
+            "{} ({} return hop{}; return sign {ret_sign}, {cycle_kind})",
             p.format(),
             self.hop_count(),
             if self.hop_count() == 1 { "" } else { "s" }
@@ -360,12 +366,32 @@ impl FeedbackLoop {
 /// Legacy Q2 tuple: `(all touching INHIBITS edges, bounded short feedback pairs)`.
 pub type Pushback = (Vec<Brake>, Vec<(String, String)>);
 
+/// Q2 detailed for a full [`PathResult`]: returns `(all touching INHIBITS brakes,
+/// bounded short feedback loops)` with exact forward-segment sign and closed-cycle
+/// polarity (`cycle_sign = forward_sign * return_sign`).
+pub fn q2_pushback_for_path(
+    conn: &mut Connection,
+    path: &PathResult,
+    max_return_hops: usize,
+) -> Result<(Vec<Brake>, Vec<FeedbackLoop>)> {
+    q2_pushback_inner(conn, &path.hops, Some(&path.rels), max_return_hops)
+}
+
 /// Q2 detailed: returns `(all touching INHIBITS brakes, bounded short feedback loops)`
 /// where feedback loops only report real short return paths (`<= max_return_hops`)
 /// from a downstream path node back to an earlier path node.
 pub fn q2_pushback_detailed(
     conn: &mut Connection,
     path_symbols: &[String],
+    max_return_hops: usize,
+) -> Result<(Vec<Brake>, Vec<FeedbackLoop>)> {
+    q2_pushback_inner(conn, path_symbols, None, max_return_hops)
+}
+
+fn q2_pushback_inner(
+    conn: &mut Connection,
+    path_symbols: &[String],
+    path_rels: Option<&[String]>,
     max_return_hops: usize,
 ) -> Result<(Vec<Brake>, Vec<FeedbackLoop>)> {
     if path_symbols.is_empty() {
@@ -388,32 +414,44 @@ pub fn q2_pushback_detailed(
         })
         .collect::<Vec<_>>();
 
-    // Distinct path nodes in path order (upstream -> downstream).
-    let mut nodes: Vec<&String> = Vec::new();
-    for s in path_symbols {
-        if !nodes.contains(&s) {
-            nodes.push(s);
+    // Distinct path nodes in path order, retaining their original index along `path_symbols`.
+    let mut nodes: Vec<(usize, &String)> = Vec::new();
+    for (idx, s) in path_symbols.iter().enumerate() {
+        if !nodes.iter().any(|(_, existing)| *existing == s) {
+            nodes.push((idx, s));
         }
     }
 
     // For every downstream node `j > i`, check if a short return path
-    // exists from `nodes[j]` back to `nodes[i]` within `max_return_hops`.
+    // exists from `nodes[j]` back to `nodes[i]` within `max_return_hops`,
+    // and compute closed-cycle polarity from the forward segment + return leg.
     let mut loops = Vec::new();
-    for i in 0..nodes.len() {
-        for j in (i + 1)..nodes.len() {
-            let upstream = nodes[i];
-            let downstream = nodes[j];
+    for a in 0..nodes.len() {
+        for b in (a + 1)..nodes.len() {
+            let (idx_i, upstream) = nodes[a];
+            let (idx_j, downstream) = nodes[b];
             if let Some(ret) =
                 shortest_gene_path_bounded(conn, downstream, upstream, max_return_hops)?
             {
+                let forward_sign: i8 = match path_rels {
+                    Some(rels) if idx_j <= rels.len() => rels[idx_i..idx_j]
+                        .iter()
+                        .fold(1i8, |acc, r| acc * if r == "INHIBITS" { -1 } else { 1 }),
+                    _ => shortest_gene_path(conn, upstream, downstream)?
+                        .map(|p| p.net_sign())
+                        .unwrap_or(1),
+                };
                 let return_sign = ret.net_sign();
+                let cycle_sign = forward_sign * return_sign;
                 loops.push(FeedbackLoop {
                     from: downstream.clone(),
                     to: upstream.clone(),
                     return_hops: ret.hops,
                     return_rels: ret.rels,
                     return_papers: ret.papers,
+                    forward_sign,
                     return_sign,
+                    cycle_sign,
                 });
             }
         }
@@ -436,9 +474,12 @@ pub enum Verdict {
     /// Route through the claimed gene is within `SLACK` hops of the
     /// shortest direct route.
     Supported,
-    /// A direct route exists, but routing through the claimed gene adds
-    /// more than `SLACK` hops (a longer detour, not a near-shortest conduit).
+    /// A route through the claimed gene exists, but adds more than
+    /// `SLACK` hops over the shortest direct route (a real detour).
     Detour,
+    /// A direct route from the drug to the readout exists, but NO signed
+    /// route passes through the claimed conduit gene at all.
+    NoConduitPath,
     /// Claimed gene is already the drug's direct target or the readout itself.
     TrivialEndpoint,
     /// No signed route exists from the drug's targets to the readout.
@@ -450,6 +491,7 @@ impl Verdict {
         match self {
             Verdict::Supported => "supported",
             Verdict::Detour => "detour",
+            Verdict::NoConduitPath => "no_conduit_path",
             Verdict::TrivialEndpoint => "trivial_endpoint",
             Verdict::NoPath => "no path",
         }
@@ -628,7 +670,7 @@ pub fn drug_layer_counts(conn: &mut Connection) -> Result<(i64, i64)> {
 }
 
 /// Query safety warnings stored directly on `(:Drug)-[:HAS_WARNING]->(:Warning)`
-/// inside Relate for one canonical drug name.
+/// inside Relate for one canonical drug name (including preserved source references).
 pub fn drug_warnings_from_store(
     conn: &mut Connection,
     drug_name: &str,
@@ -636,7 +678,8 @@ pub fn drug_warnings_from_store(
     let res = conn.query_with_params(
         "MATCH (d:Drug {name: $drug})-[:HAS_WARNING]->(w:Warning) \
          RETURN w.warning_type AS wt, w.toxicity_class AS tc, w.country AS c, \
-                w.description AS desc, w.efo_term AS efo, w.year AS y",
+                w.description AS desc, w.efo_term AS efo, w.efo_id AS efo_id, \
+                w.year AS y, w.references_json AS refs_json",
         params(vec![("drug", str_value(drug_name))]),
     )?;
     let raw: Vec<DrugWarning> = rows_as_maps(&res)
@@ -648,15 +691,21 @@ pub fn drug_warnings_from_store(
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
             };
+            let references: Vec<WarningReference> = r
+                .get("refs_json")
+                .and_then(value_as_str)
+                .filter(|s| !s.is_empty())
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
             DrugWarning {
                 warning_type: opt_str("wt"),
                 toxicity_class: opt_str("tc"),
                 country: opt_str("c"),
                 description: opt_str("desc"),
                 efo_term: opt_str("efo"),
-                efo_id: None,
+                efo_id: opt_str("efo_id"),
                 year: r.get("y").and_then(value_as_int),
-                references: Vec::new(),
+                references,
             }
         })
         .collect();
@@ -670,7 +719,8 @@ pub fn all_drug_warnings_from_store(
     let res = conn.query(
         "MATCH (d:Drug)-[:HAS_WARNING]->(w:Warning) \
          RETURN d.name AS drug, w.warning_type AS wt, w.toxicity_class AS tc, \
-                w.country AS c, w.description AS desc, w.efo_term AS efo, w.year AS y",
+                w.country AS c, w.description AS desc, w.efo_term AS efo, \
+                w.efo_id AS efo_id, w.year AS y, w.references_json AS refs_json",
     )?;
     let mut raw_by_drug: BTreeMap<String, Vec<DrugWarning>> = BTreeMap::new();
     for r in rows_as_maps(&res) {
@@ -683,6 +733,12 @@ pub fn all_drug_warnings_from_store(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
+        let references: Vec<WarningReference> = r
+            .get("refs_json")
+            .and_then(value_as_str)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
         raw_by_drug
             .entry(drug.to_string())
             .or_default()
@@ -692,9 +748,9 @@ pub fn all_drug_warnings_from_store(
                 country: opt_str("c"),
                 description: opt_str("desc"),
                 efo_term: opt_str("efo"),
-                efo_id: None,
+                efo_id: opt_str("efo_id"),
                 year: r.get("y").and_then(value_as_int),
-                references: Vec::new(),
+                references,
             });
     }
     Ok(raw_by_drug
@@ -812,12 +868,11 @@ pub fn q3_claim_check(
         direct_hops: Some(best_direct),
         through_hops,
     };
-    if let Some(th) = through_hops {
-        if th <= best_direct + SLACK {
-            return Ok((Verdict::Supported, detail));
-        }
+    match through_hops {
+        None => Ok((Verdict::NoConduitPath, detail)),
+        Some(th) if th <= best_direct + SLACK => Ok((Verdict::Supported, detail)),
+        Some(_) => Ok((Verdict::Detour, detail)),
     }
-    Ok((Verdict::Detour, detail))
 }
 
 /// Collect the evidence PMIDs behind a Q3 verdict so `q3_write_back`
@@ -865,7 +920,7 @@ fn evidence_papers(
                 }
             }
         }
-        Verdict::TrivialEndpoint | Verdict::NoPath => {}
+        Verdict::NoConduitPath | Verdict::TrivialEndpoint | Verdict::NoPath => {}
     }
     Ok(papers.into_iter().collect())
 }
@@ -895,7 +950,7 @@ pub fn q3_write_back_with_detail(
     let rel_type = match verdict {
         Verdict::Supported => Some("SUPPORTED_BY"),
         Verdict::Detour => Some("DIRECT_ROUTE_EVIDENCE"),
-        Verdict::TrivialEndpoint | Verdict::NoPath => None,
+        Verdict::NoConduitPath | Verdict::TrivialEndpoint | Verdict::NoPath => None,
     };
 
     conn.begin()?;

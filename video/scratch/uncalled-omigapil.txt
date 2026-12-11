@@ -1,0 +1,30 @@
+=== BrakeCheck: OMIGAPIL -> APEX1 ===
+
+CONTEXT: target GAPDH (BINDING AGENT)
+
+Q1 THE PATH - how does the drug's target reach the readout?
+    GAPDH -ACTIVATES[PMID:18776186]-> APEX1
+    (1 hop, paper on every hop)
+
+Q2 THE PUSHBACK - what fights this path?
+    6 inbound INHIBITS edges land on path nodes (3 outbound INHIBITS leave path nodes):
+    ERCC6 -INHIBITS[PMID:17567611]-> APEX1
+    MDM2 -INHIBITS[PMID:11779693]-> APEX1
+    PRKN -INHIBITS[PMID:27148961]-> APEX1
+    CASP1 -INHIBITS[PMID:17959595]-> GAPDH
+    FKBP6 -INHIBITS[PMID:19001379]-> GAPDH
+    GLRX -INHIBITS[PMID:12556467]-> GAPDH
+    short feedback loops (<= 3 return hops between path nodes):
+    APEX1 -ACTIVATES[PMID:16713569]-> TP53 -ACTIVATES[PMID:18431400]-> CASP1 -INHIBITS[PMID:17959595]-> GAPDH (3 return hops; return sign -1, negative feedback cycle)
+
+Q3 THE CLAIM CHECK - does the graph agree with a stated mechanism?
+    (no mechanism claim supplied; pass --through <GENE> to test a conduit and record it in Relate)
+
+SIGN PROPAGATION & SENSITIVITY - UNCALLED (OMIGAPIL has no directional Open Targets action sign on GAPDH; horizon 2 hops)
+    Pass --direction -1 (block) or --direction 1 (activate) to run a directional intervention.
+    Hypothetical if GAPDH is blocked (-1):   APEX1 goes DOWN
+      via GAPDH -> APEX1 (sign -1)
+    Hypothetical if GAPDH is activated (+1): APEX1 goes UP
+      via GAPDH -> APEX1 (sign +1)
+
+These are predictions from the published graph, not clinical claims.

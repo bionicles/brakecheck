@@ -550,6 +550,7 @@ pub fn add_warnings(conn: &mut Connection, warnings: &WarningsMap) -> Result<i64
             continue;
         }
         for w in ws {
+            let refs_json = serde_json::to_string(&w.references)?;
             rows.push(map_value(vec![
                 ("di", str_value(chembl_id)),
                 ("wt", str_value(w.warning_type.as_deref().unwrap_or(""))),
@@ -557,6 +558,7 @@ pub fn add_warnings(conn: &mut Connection, warnings: &WarningsMap) -> Result<i64
                 ("c", str_value(w.country.as_deref().unwrap_or(""))),
                 ("desc", str_value(w.description.as_deref().unwrap_or(""))),
                 ("efo", str_value(w.efo_term.as_deref().unwrap_or(""))),
+                ("efo_id", str_value(w.efo_id.as_deref().unwrap_or(""))),
                 (
                     "y",
                     match w.year {
@@ -564,6 +566,7 @@ pub fn add_warnings(conn: &mut Connection, warnings: &WarningsMap) -> Result<i64
                         None => Value::Null,
                     },
                 ),
+                ("refs", str_value(&refs_json)),
             ]));
         }
     }
@@ -573,7 +576,8 @@ pub fn add_warnings(conn: &mut Connection, warnings: &WarningsMap) -> Result<i64
         "UNWIND $rows AS row \
          MATCH (d:Drug {id: row.di}) \
          CREATE (w:Warning {warning_type: row.wt, toxicity_class: row.tc, \
-                country: row.c, description: row.desc, efo_term: row.efo, year: row.y}) \
+                country: row.c, description: row.desc, efo_term: row.efo, \
+                efo_id: row.efo_id, year: row.y, references_json: row.refs}) \
          CREATE (d)-[:HAS_WARNING]->(w)",
         rows,
     )?;

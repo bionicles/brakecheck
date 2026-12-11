@@ -34,6 +34,7 @@ use crate::ladder::{
     Witness,
 };
 use crate::queries::DrugTargetAction;
+use crate::resolve::ResolutionRecord;
 use crate::tissue::TissueMap;
 use crate::warnings::{DrugWarning, WarningsMap};
 use crate::Result;
@@ -204,19 +205,33 @@ impl DrugPath {
 /// `(drug, target, action, sign)` whose target is the readout (distance 0)
 /// or sits in the pre-image.
 pub fn build_drug_paths(pre: &Preimage, actions: &[DrugTargetAction]) -> Vec<DrugPath> {
+    build_drug_paths_filtered(pre, actions, true)
+}
+
+/// Join the store's drug layer onto the pre-image, controlling whether
+/// direct (0-hop) hits on `pre.readout` are included (set `include_direct = false`
+/// when a `--tissue` filter is active and `pre.readout` has no expression edge in
+/// that tissue).
+pub fn build_drug_paths_filtered(
+    pre: &Preimage,
+    actions: &[DrugTargetAction],
+    include_direct: bool,
+) -> Vec<DrugPath> {
     let mut out = Vec::new();
     for a in actions {
         if a.target == pre.readout {
-            out.push(DrugPath {
-                drug: a.drug.clone(),
-                target: a.target.clone(),
-                action: a.action.clone(),
-                mechanism: a.mechanism.clone(),
-                action_sign: action_sign(a.action.as_deref()),
-                target_distance: 0,
-                path_sign: 1,
-                witness: Vec::new(),
-            });
+            if include_direct {
+                out.push(DrugPath {
+                    drug: a.drug.clone(),
+                    target: a.target.clone(),
+                    action: a.action.clone(),
+                    mechanism: a.mechanism.clone(),
+                    action_sign: action_sign(a.action.as_deref()),
+                    target_distance: 0,
+                    path_sign: 1,
+                    witness: Vec::new(),
+                });
+            }
             continue;
         }
         let Some(inf) = pre.genes.get(&a.target) else {
@@ -272,8 +287,14 @@ pub struct DirectDrugHit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InfluenceSummary {
     pub readout: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolutions: Vec<ResolutionRecord>,
     pub max_hops: usize,
     pub tissue_filter: Option<String>,
+    /// When `tissue_filter` is set, whether `readout` itself has a filed
+    /// expression edge in that tissue (direct 0-hop hits are excluded if `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readout_expressed_in_tissue: Option<bool>,
     pub preimage_genes: usize,
     pub genes_by_distance: BTreeMap<usize, usize>,
     pub total_drugs_hitting: usize,
@@ -483,8 +504,10 @@ pub fn summarize_influence(
 
     InfluenceSummary {
         readout: pre.readout.clone(),
+        resolutions: Vec::new(),
         max_hops,
         tissue_filter,
+        readout_expressed_in_tissue: None,
         preimage_genes: pre.genes.len(),
         genes_by_distance,
         total_drugs_hitting: all_drugs.len(),

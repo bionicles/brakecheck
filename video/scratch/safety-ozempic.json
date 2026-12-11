@@ -1,0 +1,117 @@
+{
+  "drug": "SEMAGLUTIDE",
+  "drug_ids": [
+    "CHEMBL2108724"
+  ],
+  "readout": "GLP1R",
+  "resolutions": [
+    {
+      "input": "Ozempic",
+      "canonical": "SEMAGLUTIDE",
+      "kind": "drug",
+      "tier": "alias_exact",
+      "via_alias": "Ozempic"
+    }
+  ],
+  "indications": [
+    [
+      "HP_0025502",
+      "Overweight"
+    ],
+    [
+      "MONDO_0005015",
+      "diabetes mellitus"
+    ],
+    [
+      "MONDO_0004790",
+      "fatty liver disease"
+    ],
+    [
+      "MONDO_0021187",
+      "hyperlipidemia"
+    ],
+    [
+      "MONDO_0005044",
+      "hypertensive disorder"
+    ],
+    [
+      "MONDO_0007027",
+      "metabolic dysfunction-associated steatohepatitis"
+    ],
+    [
+      "MONDO_0013209",
+      "metabolic dysfunction-associated steatotic liver disease"
+    ],
+    [
+      "MONDO_0011122",
+      "obesity disorder"
+    ],
+    [
+      "MONDO_0005148",
+      "type 2 diabetes mellitus"
+    ]
+  ],
+  "target_actions": [
+    {
+      "drug": "SEMAGLUTIDE",
+      "target": "GLP1R",
+      "action": "AGONIST",
+      "mechanism": "Glucagon-like peptide 1 receptor agonist"
+    }
+  ],
+  "warnings": [
+    {
+      "warningType": "Black Box Warning",
+      "description": null,
+      "toxicityClass": "carcinogenicity",
+      "country": "United States",
+      "efoTerm": null,
+      "efoId": null,
+      "year": null,
+      "references": [
+        {
+          "id": "b5399d16-01c1-4315-af3c-7619fee86621",
+          "source": "DailyMed",
+          "url": "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=b5399d16-01c1-4315-af3c-7619fee86621"
+        },
+        {
+          "id": "27f15fac-7d98-4114-a2ec-92494a91da98",
+          "source": "DailyMed",
+          "url": "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=27f15fac-7d98-4114-a2ec-92494a91da98"
+        },
+        {
+          "id": "979e4df4-0597-48ea-b51c-0f699fa6d166",
+          "source": "FDA",
+          "url": "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=979e4df4-0597-48ea-b51c-0f699fa6d166"
+        },
+        {
+          "id": "fdf509ac-7ae5-49be-9a3e-8465c76f38e1",
+          "source": "FDA",
+          "url": "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=fdf509ac-7ae5-49be-9a3e-8465c76f38e1"
+        },
+        {
+          "id": "35902e95-e00c-47ae-8f4e-ba17d41881ce",
+          "source": "FDA",
+          "url": "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=35902e95-e00c-47ae-8f4e-ba17d41881ce"
+        }
+      ]
+    }
+  ],
+  "warning_badge": "BLACK BOX WARNING",
+  "path": {
+    "hops": [
+      "GLP1R"
+    ],
+    "rels": [],
+    "papers": []
+  },
+  "brakes_landing_on_path": [],
+  "outbound_inhibits": [],
+  "brakes": [],
+  "feedback_loops": [],
+  "claims": [],
+  "prior_claims": [],
+  "direct_action_sign": 1,
+  "ladder": null,
+  "disclaimer": "These are predictions from the published graph, not clinical claims."
+}

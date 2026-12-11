@@ -1,0 +1,9 @@
+{drug: AC-430, target: JAK2}
+{drug: ASCIMINIB, target: ABL1}
+{drug: ASCIMINIB HYDROCHLORIDE, target: ABL1}
+{drug: AT-9283, target: JAK2}
+{drug: AT-9283, target: ABL1}
+{drug: ATIPRIMOD, target: JAK2}
+{drug: ATIPRIMOD DIHYDROCHLORIDE, target: JAK2}
+{drug: ATIPRIMOD DIMALEATE, target: JAK2}
+(8 rows)

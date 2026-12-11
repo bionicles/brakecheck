@@ -1,30 +1,48 @@
 # Demo video build
 
-The 108-second demo video (1920x1080) was built in code, not
-screen-recorded. This folder is that build: the scripts, the narration
-script, and the captured outputs the panels were rendered from.
+The BrakeCheck demo video (1920x1080) is built programmatically from live
+captured binary outputs, PIL diagrams, and ffmpeg assembly. This folder tracks
+the capture script, narration script, frame renderer, assembler, and captured
+text inputs so every panel can be audited and reproduced.
 
-- `brakecheck-demo-script.md`: the narration script, beat by beat.
-- `scratch/build_frames.py`: renders one 1920x1080 panel image per
-  narration sentence with PIL. Every terminal panel is verbatim
-  captured output of the shipped binary, not retyped: the demo run is
-  `scratch/demo-writeback.txt` and the `--help` text is
-  `scratch/help.txt`.
-- `scratch/assemble.py`: trims each narration chunk, builds one mp4
-  segment per sentence (its panel image plus its audio), and
-  concatenates the segments into `brakecheck-demo.mp4` with ffmpeg.
-- `scratch/sentences.json` and `scratch/sentences.txt`: the narration
-  sentences the frames and audio were built from, one per segment.
+## Files
 
-The narration audio is not made by these scripts. One chunk per
-sentence was synthesized beforehand (voice `avocado_v2:MAI_03`, speed
-100) and placed in `audio/`; `assemble.py` picks the chunks up from
-there. The audio chunks, the rendered frames, the segments, and the
-finished mp4 are generated output and are not tracked in this repo.
-This folder tracks the code and its text inputs, so the build can be
-re-run and audited.
+- `brakecheck-demo-script.md`: 10-beat narration script and rubric alignment.
+- `scratch/capture_outputs.py`: runs `../target/release/brakecheck-cli` against
+  the shipped `../store` (and a temporary copy for write-back beats) to capture
+  all verbatim CLI and MCP text/JSON files into `scratch/`.
+- `scratch/build_frames.py`: renders one 1920x1080 PNG frame per narration
+  sentence plus a silent 4-layer Cypher insert (`frames/img_query.png`), with
+  PIL signaling diagrams, Relate schema graphs, and automatic caption-overflow
+  checks.
+- `scratch/synthesize_audio.py`: synthesizes `audio/s00.mp3..s26.mp3` via
+  Cartesia Sonic-3 (`CARTESIA_API_KEY`) using per-sentence emotion/speed cues
+  and spoken-only pronunciation normalization (keeping captions verbatim).
+- `scratch/assemble.py`: builds `brakecheck-demo.mp4` (1920x1080, `libx264` +
+  `aac`) either from TTS audio chunks in `audio/s00.mp3..s26.mp3` or in
+  self-timed silent preview mode (`--silent`).
+- `scratch/sentences.json` and `scratch/sentences.txt`: the 27 narration
+  sentences (one per segment).
 
-Rebuild: put the narration chunks in `audio/`, then from this folder
-run `python3 scratch/build_frames.py` followed by
-`python3 scratch/assemble.py`. Needs Python 3 with PIL and ffmpeg on
-the path.
+## Rebuild
+
+From the repository root, build the release binary first, then run the video
+pipeline from `video/`:
+
+```bash
+cargo build --release --locked
+cd video
+python3 scratch/capture_outputs.py   # refresh verbatim binary outputs
+python3 scratch/build_frames.py      # render 1920x1080 PNG panels into frames/
+
+# Option A: synthesize narration via Cartesia Sonic-3 and assemble narrated mp4
+python3 scratch/synthesize_audio.py  # uses CARTESIA_API_KEY
+python3 scratch/assemble.py
+
+# Option B: assemble a timed silent preview mp4 immediately (no API key needed)
+python3 scratch/assemble.py --silent
+```
+
+Needs Python 3 with Pillow (`PIL`) and `ffmpeg` / `ffprobe` on `PATH`.
+Generated folders (`audio/`, `frames/`, `trimmed/`, `segments/`, `*.mp4`) are
+gitignored.

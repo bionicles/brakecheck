@@ -1,0 +1,6 @@
+{id: 0, name: disease_id_uniq, type: NODE_PROPERTY_UNIQUENESS, entityType: NODE, labelsOrTypes: [Disease], properties: [id], ownedIndex: disease_id_uniq, propertyType: null, enforcedLabel: null}
+{id: 0, name: drug_id_uniq, type: NODE_PROPERTY_UNIQUENESS, entityType: NODE, labelsOrTypes: [Drug], properties: [id], ownedIndex: drug_id_uniq, propertyType: null, enforcedLabel: null}
+{id: 0, name: gene_symbol_uniq, type: NODE_PROPERTY_UNIQUENESS, entityType: NODE, labelsOrTypes: [Gene], properties: [symbol], ownedIndex: gene_symbol_uniq, propertyType: null, enforcedLabel: null}
+{id: 0, name: paper_pmid_uniq, type: NODE_PROPERTY_UNIQUENESS, entityType: NODE, labelsOrTypes: [Paper], properties: [pmid], ownedIndex: paper_pmid_uniq, propertyType: null, enforcedLabel: null}
+{id: 0, name: tissue_name_uniq, type: NODE_PROPERTY_UNIQUENESS, entityType: NODE, labelsOrTypes: [Tissue], properties: [name], ownedIndex: tissue_name_uniq, propertyType: null, enforcedLabel: null}
+(5 rows)

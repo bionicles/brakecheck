@@ -1,0 +1,27 @@
+=== BrakeCheck: CODEINE -> OPRM1 ===
+
+SAFETY WARNING [WITHDRAWN (Bangladesh, Malaysia); BLACK BOX WARNING] (Open Targets drug_warning in Relate):
+    - Withdrawn (1985; Malaysia; Bangladesh; drug misuse; misuse and abuse)
+    - Black Box Warning (United States; misuse, respiratory toxicity)
+
+CONTEXT: target OPRM1 (AGONIST); approved for: Cough, Pain
+
+Q1 THE PATH - how does the drug's target reach the readout?
+    OPRM1 (direct target)
+    (0 hops: drug directly targets the readout itself)
+
+Q2 THE PUSHBACK - what fights this path?
+    4 inbound INHIBITS edges land on path nodes (1 outbound INHIBITS leave path nodes):
+    ARRB1 -INHIBITS[PMID:11861651]-> OPRM1
+    CAMK2A -INHIBITS[PMID:10908300]-> OPRM1
+    GRK3 -INHIBITS[PMID:11060299]-> OPRM1
+    PPBP -INHIBITS[PMID:9686407]-> OPRM1
+    short feedback loops (<= 3 return hops between path nodes): none
+
+Q3 THE CLAIM CHECK - does the graph agree with a stated mechanism?
+    (no mechanism claim supplied; pass --through <GENE> to test a conduit and record it in Relate)
+
+DIRECT TARGET ACTION (0 hops - sign propagation not needed):
+    CODEINE directly targets OPRM1 -> UP (direct activation/agonism)
+
+These are predictions from the published graph, not clinical claims.

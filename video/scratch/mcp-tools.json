@@ -1,0 +1,25 @@
+{
+  "tools": [
+    "brakecheck_find",
+    "brakecheck_check",
+    "brakecheck_claims",
+    "brakecheck_influence",
+    "brakecheck_query",
+    "brakecheck_stats"
+  ],
+  "stats": {
+    "genes": 7728,
+    "drugs": 7464,
+    "diseases": 1074,
+    "tissues": 51,
+    "warnings": 911,
+    "claims": 1,
+    "papers": 2,
+    "activates": 63747,
+    "inhibits": 6642,
+    "targets": 19290,
+    "used_for": 6803,
+    "expressed_in": 264041,
+    "has_warning": 911
+  }
+}

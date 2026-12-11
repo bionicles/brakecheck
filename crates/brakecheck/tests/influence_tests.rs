@@ -738,6 +738,7 @@ fn toy_manifest_lists_and_hashes_the_artifacts() {
             edges: manifest::EdgesInput {
                 path: "data/edges.json".to_string(),
                 sha256: manifest::sha256_hex(b"toy"),
+                source_file_sha256: None,
                 edges: 11,
                 genes: 11,
             },
@@ -1105,5 +1106,51 @@ fn ranked_stat6_influence_surfaces_ruxolitinib_and_dupilumab_and_is_deterministi
         md.len() < 512 * 1024,
         "compact drugs.md exceeded 512 KB: {} bytes",
         md.len()
+    );
+}
+
+#[test]
+fn glp1r_direct_hits_respect_tissue_expression_filter() {
+    let store_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../store");
+    if !store_path.exists() {
+        return;
+    }
+    let db = brakecheck::store::open_store_read_only(&store_path).expect("open store");
+    let mut conn = db.connect().expect("connect");
+    let (full_adj, _) = ladder::load_graph_from_store(&mut conn).expect("load graph");
+    let actions = brakecheck::queries::all_drug_target_actions(&mut conn).expect("actions");
+    let tmap = brakecheck::queries::tissue_map_from_store(&mut conn)
+        .expect("tissues")
+        .expect("tissue map present");
+
+    // Negative control: GLP1R has no filed GTEx expression edge in Adipose - Subcutaneous.
+    let adip_keep = tmap.genes_in_tissue("Adipose - Subcutaneous");
+    assert!(!adip_keep.contains("GLP1R"));
+    let adip_adj = ladder::filter_genes(&full_adj, &|g| adip_keep.contains(g));
+    let adip_pre = ladder::preimage(&adip_adj, "GLP1R", 1);
+    let adip_paths =
+        report::build_drug_paths_filtered(&adip_pre, &actions, adip_keep.contains("GLP1R"));
+    assert!(
+        adip_paths.is_empty(),
+        "GLP1R direct hits must not bypass tissue filter in Adipose - Subcutaneous: {}",
+        adip_paths.len()
+    );
+
+    // Positive control: GLP1R IS expressed in Heart - Atrial Appendage -> 38 direct hits.
+    let heart_keep = tmap.genes_in_tissue("Heart - Atrial Appendage");
+    assert!(heart_keep.contains("GLP1R"));
+    let heart_adj = ladder::filter_genes(&full_adj, &|g| heart_keep.contains(g));
+    let heart_pre = ladder::preimage(&heart_adj, "GLP1R", 1);
+    let heart_paths =
+        report::build_drug_paths_filtered(&heart_pre, &actions, heart_keep.contains("GLP1R"));
+    let direct_drugs: std::collections::BTreeSet<&str> = heart_paths
+        .iter()
+        .filter(|p| p.target_distance == 0)
+        .map(|p| p.drug.as_str())
+        .collect();
+    assert!(
+        direct_drugs.contains("SEMAGLUTIDE") && direct_drugs.len() >= 35,
+        "expected GLP1R direct hits in Heart - Atrial Appendage, got {}",
+        direct_drugs.len()
     );
 }

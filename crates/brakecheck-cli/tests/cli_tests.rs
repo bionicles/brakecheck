@@ -298,6 +298,376 @@ fn mcp_server_end_to_end_jsonrpc_session() {
     assert_eq!(lines[8]["result"]["isError"], true);
 }
 
+#[test]
+fn astra_regressions_end_to_end_cli_and_writable_mcp() {
+    let bin = env!("CARGO_BIN_EXE_brakecheck-cli");
+    let store_path = shipped_store_dir();
+    if !store_path.exists() {
+        return;
+    }
+
+    // Disposable copy of the shipped store for write-back & writable MCP tests.
+    let tmp_base =
+        std::env::temp_dir().join(format!("brakecheck-astra-reg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_base);
+    let tmp_store = tmp_base.join("store");
+    let empty_cwd = tmp_base.join("empty_cwd");
+    let out_repo = tmp_base.join("out_repo");
+    let out_empty = tmp_base.join("out_empty");
+    std::fs::create_dir_all(&empty_cwd).unwrap();
+    std::fs::create_dir_all(&out_repo).unwrap();
+    std::fs::create_dir_all(&out_empty).unwrap();
+
+    // Copy shipped store directory recursively into tmp_store.
+    fn copy_dir(src: &std::path::Path, dst: &std::path::Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let ty = entry.file_type().unwrap();
+            let target = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+    copy_dir(&store_path, &tmp_store);
+
+    // 1. ABAT (0 signed edges): check writes no_conduit_path with ZERO papers;
+    //    fresh-process `claims --gene ABAT --json` recalls no_conduit_path and papers: [].
+    let abat = Command::new(bin)
+        .args([
+            "--store",
+            tmp_store.to_str().unwrap(),
+            "check",
+            "--drug",
+            "DUPILUMAB",
+            "--readout",
+            "STAT6",
+            "--through",
+            "ABAT",
+            "--through",
+            "GATA3",
+            "--through",
+            "JAK1",
+            "--json",
+        ])
+        .output()
+        .expect("run ABAT check");
+    assert!(
+        abat.status.success(),
+        "ABAT check failed: {}",
+        String::from_utf8_lossy(&abat.stderr)
+    );
+    let av: serde_json::Value = serde_json::from_slice(&abat.stdout).expect("ABAT JSON");
+    assert_eq!(av["claims"][0]["through"], "ABAT");
+    assert_eq!(av["claims"][0]["verdict"], "no_conduit_path");
+    assert!(av["claims"][0]["through_hops"].is_null());
+    assert_eq!(av["claims"][1]["verdict"], "detour");
+    assert_eq!(av["claims"][1]["through_hops"], 7);
+    assert_eq!(av["claims"][2]["verdict"], "supported");
+
+    let abat_claims = Command::new(bin)
+        .args([
+            "--store",
+            tmp_store.to_str().unwrap(),
+            "claims",
+            "--gene",
+            "ABAT",
+            "--json",
+        ])
+        .output()
+        .expect("recall ABAT");
+    assert!(abat_claims.status.success());
+    let acv: serde_json::Value = serde_json::from_slice(&abat_claims.stdout).unwrap();
+    assert_eq!(acv["count"], 1);
+    assert_eq!(acv["claims"][0]["verdict"], "no_conduit_path");
+    assert!(acv["claims"][0]["through_hops"].is_null());
+    assert!(
+        acv["claims"][0]["papers"].as_array().unwrap().is_empty(),
+        "ABAT must have zero papers: {acv}"
+    );
+
+    // 2. OMIGAPIL (BINDING AGENT) -> APEX1: UNCALLED without override, and `--direction -1` works!
+    let omi = Command::new(bin)
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "check",
+            "--drug",
+            "OMIGAPIL",
+            "--readout",
+            "APEX1",
+            "--no-write",
+            "--json",
+        ])
+        .output()
+        .expect("OMIGAPIL check");
+    assert!(omi.status.success());
+    let ov: serde_json::Value = serde_json::from_slice(&omi.stdout).unwrap();
+    assert!(ov["ladder"]["direction"].is_null());
+    assert_eq!(ov["ladder"]["direction_source"], "uncalled_unknown_action");
+    assert!(ov["ladder"]["rung2"].is_null());
+    assert_eq!(
+        ov["ladder"]["hypothetical_if_blocked"]["prediction"],
+        "down"
+    );
+    assert_eq!(
+        ov["ladder"]["hypothetical_if_activated"]["prediction"],
+        "up"
+    );
+
+    let omi_neg = Command::new(bin)
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "check",
+            "--drug",
+            "OMIGAPIL",
+            "--readout",
+            "APEX1",
+            "--direction",
+            "-1",
+            "--no-write",
+            "--json",
+        ])
+        .output()
+        .expect("OMIGAPIL --direction -1");
+    assert!(
+        omi_neg.status.success(),
+        "--direction -1 must be accepted by clap: {}",
+        String::from_utf8_lossy(&omi_neg.stderr)
+    );
+    let onv: serde_json::Value = serde_json::from_slice(&omi_neg.stdout).unwrap();
+    assert_eq!(onv["ladder"]["direction"], -1);
+    assert_eq!(onv["ladder"]["direction_source"], "user_override");
+    assert_eq!(onv["ladder"]["direction_overridden"], true);
+    assert_eq!(onv["ladder"]["rung2"]["prediction"], "down");
+
+    // 3. Nonexistent --remove-edge STAT6:IL4R reports edge_not_found with NO backup claim.
+    let rm_bad = Command::new(bin)
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "check",
+            "--drug",
+            "DUPILUMAB",
+            "--readout",
+            "STAT6",
+            "--remove-edge",
+            "STAT6:IL4R",
+            "--no-write",
+        ])
+        .output()
+        .expect("remove nonexistent edge");
+    assert!(rm_bad.status.success());
+    let rmb_out = String::from_utf8_lossy(&rm_bad.stdout);
+    assert!(
+        rmb_out.contains("does not exist in the signed network")
+            && !rmb_out.contains("backup route carries it"),
+        "unexpected remove-edge output:\n{rmb_out}"
+    );
+
+    // 4. DORAMAPIMOD -> TAB1 shows negative feedback cycle.
+    let dora = Command::new(bin)
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "check",
+            "--drug",
+            "DORAMAPIMOD",
+            "--readout",
+            "TAB1",
+            "--no-write",
+        ])
+        .output()
+        .expect("DORAMAPIMOD check");
+    assert!(dora.status.success());
+    assert!(
+        String::from_utf8_lossy(&dora.stdout).contains("negative feedback cycle"),
+        "expected negative feedback cycle:\n{}",
+        String::from_utf8_lossy(&dora.stdout)
+    );
+
+    // 5. Ozempic warning preserves all 5 regulatory references in JSON.
+    let oz = Command::new(bin)
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "check",
+            "--drug",
+            "Ozempic",
+            "--readout",
+            "GLP1R",
+            "--no-write",
+            "--json",
+        ])
+        .output()
+        .expect("Ozempic JSON");
+    assert!(oz.status.success());
+    let ozv: serde_json::Value = serde_json::from_slice(&oz.stdout).unwrap();
+    assert_eq!(
+        ozv["warnings"][0]["references"].as_array().unwrap().len(),
+        5,
+        "Ozempic must preserve 5 warning references: {ozv}"
+    );
+
+    // 6. GLP1R --tissue filtering applies to direct hits too (0 in Adipose, 38 in Heart).
+    let adip = Command::new(bin)
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "influence",
+            "--readout",
+            "GLP1R",
+            "--tissue",
+            "Adipose - Subcutaneous",
+            "--max-hops",
+            "1",
+            "--json",
+        ])
+        .output()
+        .expect("GLP1R adipose");
+    assert!(adip.status.success());
+    let adv: serde_json::Value = serde_json::from_slice(&adip.stdout).unwrap();
+    assert_eq!(adv["readout_expressed_in_tissue"], false);
+    assert_eq!(adv["total_drugs_hitting"], 0);
+    assert!(adv["direct_drugs"].as_array().unwrap().is_empty());
+
+    let heart = Command::new(bin)
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "influence",
+            "--readout",
+            "GLP1R",
+            "--tissue",
+            "Heart - Atrial Appendage",
+            "--max-hops",
+            "1",
+            "--json",
+        ])
+        .output()
+        .expect("GLP1R heart");
+    assert!(heart.status.success());
+    let hv: serde_json::Value = serde_json::from_slice(&heart.stdout).unwrap();
+    assert_eq!(hv["readout_expressed_in_tissue"], true);
+    assert!(hv["direct_drugs"].as_array().unwrap().len() >= 35);
+
+    // 7. Multi-readout influence --json emits ONE valid JSON envelope, and ERBB1 preserves resolutions.
+    let multi = Command::new(bin)
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "influence",
+            "--readout",
+            "GLP1R",
+            "--readout",
+            "ERBB1",
+            "--max-hops",
+            "1",
+            "--json",
+        ])
+        .output()
+        .expect("multi influence json");
+    assert!(multi.status.success());
+    let mv: serde_json::Value =
+        serde_json::from_slice(&multi.stdout).expect("single valid JSON batch envelope");
+    assert_eq!(mv["reports"].as_array().unwrap().len(), 2);
+    assert_eq!(mv["reports"][1]["readout"], "EGFR");
+    assert_eq!(mv["reports"][1]["resolutions"][0]["input"], "ERBB1");
+
+    // 8. Directory-independent graph SHA-256 fingerprint in manifest.json.
+    let abs_store = std::fs::canonicalize(&store_path).unwrap();
+    let run_inf = |cwd: &std::path::Path, out: &std::path::Path| {
+        let o = Command::new(bin)
+            .current_dir(cwd)
+            .args([
+                "--store",
+                abs_store.to_str().unwrap(),
+                "influence",
+                "--readout",
+                "GLP1R",
+                "--max-hops",
+                "1",
+                "--out",
+                out.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("run influence manifest");
+        assert!(o.status.success());
+        let folder = std::fs::read_dir(out)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let m: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+        m["inputs"]["edges"]["sha256"].as_str().unwrap().to_string()
+    };
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sha_from_repo = run_inf(&repo_root, &out_repo);
+    let sha_from_empty = run_inf(&empty_cwd, &out_empty);
+    assert_eq!(sha_from_repo.len(), 64);
+    assert_eq!(
+        sha_from_repo, sha_from_empty,
+        "graph fingerprint must be identical regardless of working directory"
+    );
+
+    // 9. Writable MCP same-session read-after-write cache invalidation + GLP1R tissue + ERBB1 resolution.
+    let mut child = Command::new(bin)
+        .args(["--store", tmp_store.to_str().unwrap(), "mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn writable mcp");
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for req in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"brakecheck_find","arguments":{"query":"REVIEWFIXTURE123"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brakecheck_query","arguments":{"cypher":"CREATE (:Gene {symbol: 'REVIEWFIXTURE123'})","allow_write":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"brakecheck_find","arguments":{"query":"REVIEWFIXTURE123"}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"brakecheck_influence","arguments":{"readout":"GLP1R","tissue":"Adipose - Subcutaneous","max_hops":1}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"brakecheck_influence","arguments":{"readout":"ERBB1","max_hops":1}}}"#,
+        ] {
+            writeln!(stdin, "{req}").unwrap();
+        }
+    }
+    let mcp_out = child.wait_with_output().unwrap();
+    assert!(mcp_out.status.success());
+    let mcp_lines: Vec<serde_json::Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(mcp_lines.len(), 5);
+    let parse_tool = |i: usize| -> serde_json::Value {
+        serde_json::from_str(
+            mcp_lines[i]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(parse_tool(0)["matched"], false);
+    assert_eq!(mcp_lines[1]["result"]["isError"], false);
+    assert_eq!(
+        parse_tool(2)["matched"],
+        true,
+        "MCP cache must invalidate after write so same-session find sees REVIEWFIXTURE123"
+    );
+    assert_eq!(parse_tool(3)["readout_expressed_in_tissue"], false);
+    assert_eq!(parse_tool(3)["total_drugs_hitting"], 0);
+    assert_eq!(parse_tool(4)["readout"], "EGFR");
+    assert_eq!(parse_tool(4)["resolutions"][0]["input"], "ERBB1");
+
+    let _ = std::fs::remove_dir_all(&tmp_base);
+}
+
 #[cfg(unix)]
 #[test]
 fn broken_pipe_does_not_panic() {

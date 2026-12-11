@@ -100,8 +100,9 @@ enum Command {
         #[arg(long)]
         through: Vec<String>,
         /// Perturbation direction on target: -1 (block) or 1 (activate).
-        /// Defaults to the drug's Open Targets action sign in the store (falling back to -1).
-        #[arg(long, value_parser = ["-1", "1"])]
+        /// Defaults to the drug's Open Targets action sign in the store
+        /// (left uncalled when the action is non-directional or conflicting).
+        #[arg(long, allow_hyphen_values = true, value_parser = ["-1", "1"])]
         direction: Option<String>,
         /// Optional directed edge FROM:TO to delete in edge-deletion sensitivity
         /// (defaults to the last hop of the Q1 path).
@@ -595,11 +596,12 @@ pub(crate) fn parse_remove_edge(spec: &str) -> Result<(String, String)> {
 }
 
 fn format_feedback_loop(fl: &FeedbackLoop) -> String {
-    let kind = if fl.return_sign < 0 {
-        "negative feedback return"
+    let cycle_kind = if fl.cycle_sign < 0 {
+        "negative feedback cycle"
     } else {
-        "positive feedback return"
+        "positive feedback cycle"
     };
+    let ret_sign = if fl.return_sign < 0 { "-1" } else { "+1" };
     let mut chain = vec![fl.from.clone()];
     for ((rel, paper), node) in fl
         .return_rels
@@ -611,7 +613,10 @@ fn format_feedback_loop(fl: &FeedbackLoop) -> String {
     }
     let hops = fl.return_rels.len();
     let unit = if hops == 1 { "hop" } else { "hops" };
-    format!("{} ({hops} {unit}, {kind})", chain.join(" "))
+    format!(
+        "{} ({hops} return {unit}; return sign {ret_sign}, {cycle_kind})",
+        chain.join(" ")
+    )
 }
 
 fn print_check_report(report: &CheckReport) {
@@ -774,59 +779,118 @@ fn print_check_report(report: &CheckReport) {
 
     // --- Qualitative sign propagation & sensitivity -------------------
     if let Some(l) = &report.ladder {
-        let verb = if l.direction == -1 {
-            "block"
-        } else {
-            "activate"
-        };
-        println!(
-            "SIGN PROPAGATION & SENSITIVITY - what if we {verb} {}? (horizon {} hops)",
-            l.target, l.horizon
-        );
-        if l.conflicting_target_actions {
+        if let (Some(dir), Some(r2), Some(r2_plus)) = (l.direction, &l.rung2, &l.rung2_plus_one) {
+            let verb = if dir == -1 { "block" } else { "activate" };
+            let src_note = if l.direction_overridden {
+                ", user --direction override"
+            } else {
+                ""
+            };
             println!(
-                "    note: {} has conflicting Open Targets action types on {}; pass --direction -1 or 1 to test each explicitly",
-                report.drug, l.target
+                "SIGN PROPAGATION & SENSITIVITY - what if we {verb} {}? (horizon {} hops{src_note})",
+                l.target, l.horizon
             );
-        }
-        println!(
-            "    Intervention (do): {verb} {} -> {} goes {}",
-            l.target,
-            report.readout,
-            l.rung2.prediction.to_uppercase()
-        );
-        for (sign, witness) in &l.rung2.witnesses {
+            if l.conflicting_target_actions {
+                println!(
+                    "    note: {} has conflicting Open Targets action types on {}; showing requested direction {dir}",
+                    report.drug, l.target
+                );
+            }
             println!(
-                "      via {} (sign {}1)",
-                ladder::format_signed_witness(&l.target, witness),
-                if *sign > 0 { "+" } else { "-" }
+                "    Intervention (do): {verb} {} -> {} goes {}",
+                l.target,
+                report.readout,
+                r2.prediction.to_uppercase()
             );
-        }
-        if l.rung2_plus_one.prediction != l.rung2.prediction {
-            println!(
-                "    One hop further out ({} hops) it turns {} -- a longer opposing detour exists. Direction holds at shorter horizons only.",
-                l.horizon + 1,
-                l.rung2_plus_one.prediction.to_uppercase()
-            );
-        } else {
-            println!(
-                "    One hop further out ({} hops) the call is still {}.",
-                l.horizon + 1,
-                l.rung2_plus_one.prediction.to_uppercase()
-            );
-        }
-        if let Some(c) = &l.rung3 {
-            println!(
-                "    Edge-deletion sensitivity: delete {} -> {} => {}",
-                c.removed_edge.0,
-                c.removed_edge.1,
-                c.verdict.to_uppercase()
-            );
-            if c.verdict == "unchanged" {
-                for witness in c.after.witnesses.values() {
+            for (sign, witness) in &r2.witnesses {
+                println!(
+                    "      via {} (sign {}1)",
+                    ladder::format_signed_witness(&l.target, witness),
+                    if *sign > 0 { "+" } else { "-" }
+                );
+            }
+            if r2_plus.prediction != r2.prediction {
+                println!(
+                    "    One hop further out ({} hops) it turns {} -- a longer opposing detour exists. Direction holds at shorter horizons only.",
+                    l.horizon + 1,
+                    r2_plus.prediction.to_uppercase()
+                );
+            } else {
+                println!(
+                    "    One hop further out ({} hops) the call is still {}.",
+                    l.horizon + 1,
+                    r2_plus.prediction.to_uppercase()
+                );
+            }
+            if let Some(c) = &l.rung3 {
+                if !c.edge_existed || c.verdict == "edge_not_found" {
                     println!(
-                        "      backup route carries it: {}",
-                        ladder::format_signed_witness(&l.target, witness)
+                        "    Edge-deletion sensitivity: {} -> {} does not exist in the signed network (nothing removed)",
+                        c.removed_edge.0, c.removed_edge.1
+                    );
+                } else {
+                    println!(
+                        "    Edge-deletion sensitivity: delete {} -> {} => {}",
+                        c.removed_edge.0,
+                        c.removed_edge.1,
+                        c.verdict.to_uppercase()
+                    );
+                    if c.verdict == "unchanged" {
+                        for witness in c.after.witnesses.values() {
+                            println!(
+                                "      backup route carries it: {}",
+                                ladder::format_signed_witness(&l.target, witness)
+                            );
+                        }
+                    }
+                }
+            }
+        } else {
+            let reason = if l.conflicting_target_actions {
+                format!(
+                    "{} has conflicting Open Targets action types on {}",
+                    report.drug, l.target
+                )
+            } else {
+                format!(
+                    "{} has no directional Open Targets action sign on {}",
+                    report.drug, l.target
+                )
+            };
+            println!(
+                "SIGN PROPAGATION & SENSITIVITY - UNCALLED ({reason}; horizon {} hops)",
+                l.horizon
+            );
+            println!(
+                "    Pass --direction -1 (block) or --direction 1 (activate) to run a directional intervention."
+            );
+            if let Some(hb) = &l.hypothetical_if_blocked {
+                println!(
+                    "    Hypothetical if {} is blocked (-1):   {} goes {}",
+                    l.target,
+                    report.readout,
+                    hb.prediction.to_uppercase()
+                );
+                for (sign, witness) in &hb.witnesses {
+                    println!(
+                        "      via {} (sign {}1)",
+                        ladder::format_signed_witness(&l.target, witness),
+                        if *sign > 0 { "+" } else { "-" }
+                    );
+                }
+            }
+            if let Some(ha) = &l.hypothetical_if_activated {
+                println!(
+                    "    Hypothetical if {} is activated (+1): {} goes {}",
+                    l.target,
+                    report.readout,
+                    ha.prediction.to_uppercase()
+                );
+                for (sign, witness) in &ha.witnesses {
+                    println!(
+                        "      via {} (sign {}1)",
+                        ladder::format_signed_witness(&l.target, witness),
+                        if *sign > 0 { "+" } else { "-" }
                     );
                 }
             }
@@ -982,12 +1046,13 @@ fn cmd_influence(
     store_path: &Path,
     edges_path: &Path,
     readout: &str,
+    resolutions: Vec<ResolutionRecord>,
     max_hops: usize,
     out_dir: Option<&Path>,
     no_drugs: bool,
     tissue_name: Option<&str>,
     as_json: bool,
-) -> Result<()> {
+) -> Result<brakecheck::report::InfluenceSummary> {
     use brakecheck::manifest::{
         EdgesInput, Inputs, Manifest, RunInfo, StoreInput, TissueInput, ToolInfo, WarningsInput,
     };
@@ -1010,23 +1075,26 @@ fn cmd_influence(
 
     // Load signed signaling graph + OmniPath source weights from Relate first,
     // falling back to edges.json only when running store-free (--no-drugs).
-    let (full_adj, weights, edges_sha256, edge_count, gene_count) =
+    let loaded_from_store = store_conn.is_some();
+    let (full_adj, weights, source_file_sha256, edge_count, gene_count) =
         if let Some(conn) = &mut store_conn {
             let (adj, w) = ladder::load_graph_from_store(conn)?;
             let (ec, gc) = graph_counts(&adj);
-            let sha = std::fs::read(edges_path)
-                .map(|b| brakecheck::manifest::sha256_hex(&b))
-                .unwrap_or_else(|_| "relate-store".to_string());
-            (adj, w, sha, ec, gc)
+            let file_sha = std::fs::read(edges_path)
+                .ok()
+                .map(|b| brakecheck::manifest::sha256_hex(&b));
+            (adj, w, file_sha, ec, gc)
         } else {
             let edges_bytes = std::fs::read(edges_path)?;
-            let edges_sha256 = brakecheck::manifest::sha256_hex(&edges_bytes);
+            let file_sha = brakecheck::manifest::sha256_hex(&edges_bytes);
             let edge_file = EdgeFile::from_json(&String::from_utf8(edges_bytes)?)?;
             let adj = ladder::graph_from_file(&edge_file);
             let w = ladder::weights_from_file(&edge_file);
             let (ec, gc) = graph_counts(&adj);
-            (adj, w, edges_sha256, ec, gc)
+            (adj, w, Some(file_sha), ec, gc)
         };
+    // Canonical SHA-256 of the actual analyzed graph (directory-independent!).
+    let graph_sha256 = ladder::fingerprint_graph(&full_adj);
 
     // Tissue expression: prefer Relate `:EXPRESSED_IN` layer; fall back to sidecar JSON if empty.
     let mut sidecar_file_info: Option<(PathBuf, Vec<u8>)> = None;
@@ -1049,6 +1117,7 @@ fn cmd_influence(
     };
 
     let mut tissue_filter: Option<String> = None;
+    let mut readout_expressed_in_tissue: Option<bool> = None;
     let adj = match tissue_name {
         Some(name) => {
             let Some(map) = &tissue_map else {
@@ -1066,6 +1135,7 @@ fn cmd_influence(
                 .into());
             };
             let keep = map.genes_in_tissue(&canonical);
+            readout_expressed_in_tissue = Some(keep.contains(readout));
             tissue_filter = Some(canonical);
             ladder::filter_genes(&full_adj, &|g: &str| keep.contains(g))
         }
@@ -1081,7 +1151,8 @@ fn cmd_influence(
         let conn = store_conn.as_mut().expect("store open when !no_drugs");
         let (drugs, diseases) = queries::drug_layer_counts(conn)?;
         let actions = queries::all_drug_target_actions(conn)?;
-        let paths = brakecheck::report::build_drug_paths(&pre, &actions);
+        let include_direct = readout_expressed_in_tissue.unwrap_or(true);
+        let paths = brakecheck::report::build_drug_paths_filtered(&pre, &actions, include_direct);
 
         let from_store_warnings = queries::all_drug_warnings_from_store(conn)?;
         let by_name: Option<BTreeMap<String, Vec<DrugWarning>>> = if !from_store_warnings.is_empty()
@@ -1107,7 +1178,7 @@ fn cmd_influence(
         )
     };
 
-    let summary = brakecheck::report::summarize_influence(
+    let mut summary = brakecheck::report::summarize_influence(
         &pre,
         drug_paths.as_deref().unwrap_or(&[]),
         max_hops,
@@ -1116,6 +1187,8 @@ fn cmd_influence(
         drug_warnings_by_name.as_ref(),
         25,
     );
+    summary.resolutions = resolutions;
+    summary.readout_expressed_in_tissue = readout_expressed_in_tissue;
 
     // Write disk artifacts unless running pure `--json` without an explicit `--out` directory.
     let write_disk = !as_json || out_dir.is_some();
@@ -1131,7 +1204,9 @@ fn cmd_influence(
             drug_layer: store_info,
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
             git_commit: GIT_HASH.map(str::to_string),
-            edges_sha256: edges_sha256.clone(),
+            edges_sha256: source_file_sha256
+                .clone()
+                .unwrap_or_else(|| graph_sha256.clone()),
             drug_source,
             tissue: match (&tissue_map, &tissue_filter) {
                 (None, _) => TissueStamp::Absent,
@@ -1175,12 +1250,13 @@ fn cmd_influence(
             },
             inputs: Inputs {
                 edges: EdgesInput {
-                    path: if edges_path.exists() {
-                        edges_path.display().to_string()
-                    } else {
+                    path: if loaded_from_store {
                         store_path.display().to_string()
+                    } else {
+                        edges_path.display().to_string()
                     },
-                    sha256: edges_sha256,
+                    sha256: graph_sha256,
+                    source_file_sha256,
                     edges: edge_count,
                     genes: gene_count,
                 },
@@ -1216,8 +1292,7 @@ fn cmd_influence(
     }
 
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-        return Ok(());
+        return Ok(summary);
     }
 
     println!("=== BrakeCheck influence: who can reach {readout}? ===\n");
@@ -1358,7 +1433,13 @@ fn cmd_influence(
         println!("    paths-only mode (--no-drugs): no drug layer computed");
     }
     if let Some(name) = &tissue_filter {
-        println!("    tissue filter: {name} (the pre-image holds only genes expressed in {name})");
+        if readout_expressed_in_tissue == Some(false) {
+            println!(
+                "    tissue filter: {name} (readout {readout} has no filed GTEx expression edge in {name}; direct and walked hits excluded)"
+            );
+        } else {
+            println!("    tissue filter: {name} (only genes expressed in {name} are included)");
+        }
     } else if tissue_map.is_none() {
         println!("    tissue data: not loaded in Relate and no sidecar present");
     }
@@ -1369,7 +1450,7 @@ fn cmd_influence(
             written.join(", ")
         );
     }
-    Ok(())
+    Ok(summary)
 }
 
 /// Detect whether a Cypher query is read-only so we avoid acquiring a
@@ -1666,50 +1747,76 @@ fn run() -> Result<()> {
             if !(1..=12).contains(max_hops) {
                 return Err(format!("--max-hops must be between 1 and 12 (got {max_hops})").into());
             }
-            let readouts = if fast_exact_check(&store_path, &[], readout)? {
-                readout.clone()
-            } else {
-                let candidates = influence_candidates(&store_path, &cli.edges)?;
-                let mut resolved: Vec<String> = Vec::new();
-                for r in readout {
-                    let (name, _) = resolve_input_strict(&candidates, r, Kind::Gene, *json)?;
-                    resolved.push(name);
-                }
-                resolved
-            };
-            if readouts.len() == 1 {
-                cmd_influence(
+            let resolved_readouts: Vec<(String, Vec<ResolutionRecord>)> =
+                if fast_exact_check(&store_path, &[], readout)? {
+                    readout.iter().map(|r| (r.clone(), Vec::new())).collect()
+                } else {
+                    let candidates = influence_candidates(&store_path, &cli.edges)?;
+                    let mut out_vec = Vec::new();
+                    for r in readout {
+                        let (name, rec) = resolve_input_strict(&candidates, r, Kind::Gene, *json)?;
+                        let recs = rec.into_iter().collect();
+                        out_vec.push((name, recs));
+                    }
+                    out_vec
+                };
+            if resolved_readouts.len() == 1 {
+                let (r, recs) = &resolved_readouts[0];
+                let summary = cmd_influence(
                     &store_path,
                     &cli.edges,
-                    &readouts[0],
+                    r,
+                    recs.clone(),
                     *max_hops,
                     out.as_deref(),
                     *no_drugs,
                     tissue.as_deref(),
                     *json,
-                )
+                )?;
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&summary)?);
+                }
+                Ok(())
             } else {
+                let mut reports = Vec::new();
                 let mut failures = 0usize;
-                for r in &readouts {
-                    if let Err(e) = cmd_influence(
+                for (r, recs) in &resolved_readouts {
+                    match cmd_influence(
                         &store_path,
                         &cli.edges,
                         r,
+                        recs.clone(),
                         *max_hops,
                         out.as_deref(),
                         *no_drugs,
                         tissue.as_deref(),
                         *json,
                     ) {
-                        eprintln!("error: influence {r}: {e}");
-                        failures += 1;
+                        Ok(summary) => {
+                            if *json {
+                                reports.push(summary);
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("error: influence {r}: {e}");
+                            failures += 1;
+                        }
                     }
                 }
+                if *json {
+                    let payload = serde_json::json!({
+                        "reports": reports,
+                        "failures": failures,
+                        "disclaimer": brakecheck::DISCLAIMER,
+                    });
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                }
                 if failures > 0 {
-                    Err(
-                        format!("{failures} of {} influence readouts failed", readouts.len())
-                            .into(),
+                    Err(format!(
+                        "{failures} of {} influence readouts failed",
+                        resolved_readouts.len()
                     )
+                    .into())
                 } else {
                     Ok(())
                 }

@@ -63,6 +63,14 @@ impl McpState {
         }
     }
 
+    fn invalidate_caches(&mut self) {
+        self.graph = None;
+        self.candidates = None;
+        self.actions = None;
+        self.tissues = None;
+        self.warnings = None;
+    }
+
     fn ensure_graph(&mut self) -> Result<&(Adj, EdgeWeights)> {
         if self.graph.is_none() {
             let loaded = ladder::load_graph_from_store(&mut self.conn)?;
@@ -184,7 +192,7 @@ fn tool_definitions() -> Value {
                         },
                         "verdict": {
                             "type": "string",
-                            "enum": ["supported", "detour", "trivial_endpoint", "no path"],
+                            "enum": ["supported", "detour", "no_conduit_path", "trivial_endpoint", "no path"],
                             "description": "Optional verdict filter."
                         }
                     }
@@ -209,7 +217,7 @@ fn tool_definitions() -> Value {
                         },
                         "tissue": {
                             "type": "string",
-                            "description": "Optional GTEx tissue name (e.g. 'Skin', 'Lung', 'Liver', 'Brain') to restrict the signaling network to expressed genes."
+                            "description": "Optional GTEx tissue name (e.g. 'Skin - Not Sun Exposed (Suprapubic)', 'Lung', 'Liver', 'Heart - Atrial Appendage') to restrict the signaling network and direct hits to expressed genes."
                         },
                         "top_n": {
                             "type": "integer",
@@ -593,8 +601,14 @@ fn handle_influence(state: &mut McpState, args: &Value) -> Value {
         Ok(c) => c.to_vec(),
         Err(e) => return tool_err(format!("failed to load store candidates: {e}")),
     };
+    let mut resolutions: Vec<ResolutionRecord> = Vec::new();
     let readout = match resolve_strict_mcp(&candidates, readout_raw, Kind::Gene) {
-        Ok((name, _)) => name,
+        Ok((name, rec)) => {
+            if let Some(r) = rec {
+                resolutions.push(r);
+            }
+            name
+        }
         Err(msg) => return tool_err(msg),
     };
 
@@ -609,6 +623,7 @@ fn handle_influence(state: &mut McpState, args: &Value) -> Value {
     }
 
     let mut tissue_filter: Option<String> = None;
+    let mut readout_expressed_in_tissue: Option<bool> = None;
     let filtered_adj: Option<Adj> = if let Some(t_name) = tissue_req {
         let tmap = match state.ensure_tissues() {
             Ok(t) => t.clone(),
@@ -624,6 +639,7 @@ fn handle_influence(state: &mut McpState, args: &Value) -> Value {
             ));
         };
         let keep = tmap.genes_in_tissue(&canonical);
+        readout_expressed_in_tissue = Some(keep.contains(&readout));
         tissue_filter = Some(canonical);
         let (full_adj, _) = state.graph.as_ref().expect("graph initialized");
         Some(ladder::filter_genes(full_adj, &|g: &str| keep.contains(g)))
@@ -635,10 +651,11 @@ fn handle_influence(state: &mut McpState, args: &Value) -> Value {
     let adj_ref = filtered_adj.as_ref().unwrap_or(full_adj);
     let pre = ladder::preimage(adj_ref, &readout, max_hops);
     let actions = state.actions.as_deref().expect("actions initialized");
-    let drug_paths = report::build_drug_paths(&pre, actions);
+    let include_direct = readout_expressed_in_tissue.unwrap_or(true);
+    let drug_paths = report::build_drug_paths_filtered(&pre, actions, include_direct);
     let warnings = state.warnings.as_ref();
 
-    let summary = report::summarize_influence(
+    let mut summary = report::summarize_influence(
         &pre,
         &drug_paths,
         max_hops,
@@ -647,6 +664,8 @@ fn handle_influence(state: &mut McpState, args: &Value) -> Value {
         warnings,
         top_n,
     );
+    summary.resolutions = resolutions;
+    summary.readout_expressed_in_tissue = readout_expressed_in_tissue;
     match serde_json::to_value(&summary) {
         Ok(val) => tool_ok(val),
         Err(e) => tool_err(format!("serialization error: {e}")),
@@ -661,7 +680,8 @@ fn handle_query(state: &mut McpState, args: &Value) -> Value {
         .get("allow_write")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !is_read_only_cypher(cypher) {
+    let is_write = !is_read_only_cypher(cypher);
+    if is_write {
         if state.read_only {
             return tool_err(
                 "MCP server was started in --read-only mode; write queries are disabled",
@@ -675,6 +695,9 @@ fn handle_query(state: &mut McpState, args: &Value) -> Value {
     }
     match state.conn.query(cypher) {
         Ok(res) => {
+            if is_write {
+                state.invalidate_caches();
+            }
             let cols = res.header.columns.clone();
             let rows = rows_as_maps(&res);
             let json_rows: Vec<Value> = rows

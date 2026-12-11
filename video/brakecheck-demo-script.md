@@ -1,69 +1,50 @@
-# BrakeCheck demo video: final narration script
+# BrakeCheck demo video: narration script & visual storyboard
 
-108-second demo for the Relate by Neo4j hackathon. Submission target
-Dec 10, 2026; hard deadline Dec 11, 9:00 pm ET.
-Repo: github.com/bionicles/brakecheck (public, live).
-Demo command: `brakecheck-cli check --drug DUPILUMAB --readout STAT6`
+Programmatic 1920x1080 demo (~2m50s, cleanly under 3 minutes; 10 beats, 27 sentences + 1 silent
+four-layer Cypher insert) for the Relate by Neo4j Hackathon ("Context, connected").
+Repo: `github.com/bionicles/brakecheck`
 
-Every number below was verified against the live demo output on
-2026-12-10 (exit 0). Terminal text on screen is verbatim from that run.
-One discrepancy found and handled: the filed description said the demo
-names the 4-hop detour (JAK1, STAT1, CREBBP). The live binary output
-does NOT name those genes; it says only "a longer detour pushes the
-other way". The README names the detour, the binary does not print it,
-so the video does not present those gene names as demo output. The
-limit beat uses the demo's own words.
+Every terminal line and number shown on screen is captured verbatim from the
+compiled release binary (`./target/release/brakecheck-cli`) via
+`scratch/capture_outputs.py` (using a disposable store copy for write-back so
+the shipped `store/` stays untouched). No invented numbers, no em dashes.
 
-## Narration (10 beats)
+## Rubric Alignment (Official Relate by Neo4j Rules)
 
-Beat 1, hook:
-Every drug comes with a story about how it works. BrakeCheck checks that story against the wiring.
+- **Relate / Connected Context (30 pts):** Beats 2, 4, 6, 7 (6.2 MB unified
+  store with 361,434 edges across 7 layers, 5 uniqueness constraints, Lucene
+  fulltext index, two-process persistent `Claim` + `Paper` graph memory, and a
+  4-layer pure-Cypher query).
+- **Functionality (25 pts):** Beats 4, 5, 8 (exact simple-path traversal,
+  distinct `supported` / `detour` / `no_conduit_path` verdicts, edge-deletion
+  backup route, closed-cycle feedback polarity, uncalled binding actions, and
+  strict resolver safety).
+- **Usefulness (20 pts):** Beats 1, 6, 7, 8, 9 (literature curator workflow,
+  qualified FDA safety warnings with regulatory citations, GTEx tissue filter,
+  ranked horizon-dominant drug discovery).
+- **Documentation & Reproducibility (15 pts):** Beats 3, 10 (`cargo install
+  --locked`, 8 subcommands, 54 passing tests including 192-readout oracle check,
+  byte-for-byte deterministic influence artifacts).
+- **Creativity (10 pts):** Beats 1, 5, 6, 9 (skeptical biomedical referee with
+  persistent graph memory + zero-dependency stdio MCP server).
 
-Beat 2, install:
-It installs like any Rust tool. Clone the repo, run one cargo command, and brakecheck-cli is on your path.
+## 10 Beats
 
-Beat 3, the commands:
-Four commands. Fetch the data, load the graph, check a claim, or ask your own question in the database's query language.
+1. **Hook (`b1`)**: Literature curator framing + network schematic (`What connects, and what fights back.`).
+2. **Unified 6.2 MB Relate Store (`b2`)**: Live counts (`361,434` relationships, `7,464` drugs, `911` warnings, `51` tissues, `149,357` aliases) + live `SHOW CONSTRAINTS` & `SHOW INDEXES`.
+3. **Install & Eight Subcommands (`b3`)**: `cargo install --locked --path crates/brakecheck-cli` + verbatim `brakecheck-cli --help`.
+4. **The Path & Pushback (`b4`)**: Custom PIL signaling diagram (`IL4R -> JAK2 -> STAT6` + inbound red `INHIBITS` brakes + feedback arcs) paired with verbatim Q1 & Q2 output.
+5. **Three Honest Claim Verdicts (`b5`)**: Verbatim Q3 check on `JAK1` (`supported`, 3 vs 2 hops), `GATA3` (`detour`, 7 vs 2 hops), and `ABAT` (`no_conduit_path`, zero papers).
+6. **Two-Process Graph Memory (`b6`)**: Fresh process `claims --drug Dupixent` + Cypher `MATCH (c:Claim)-[:THROUGH]->(g:Gene), (c)-[:SUPPORTED_BY]->(p:Paper)` + Relate schema diagram.
+7. **Four-Layer Pure Cypher (`b7`)**: Silent Cypher card followed by live 8-row result crossing Drug, Signaling, GTEx Skin tissue, and FDA Safety Warning layers in one query.
+8. **Honest Limits, Safety & Exactness (`b8`)**: 3-column live proof (edge-deletion backup + 4-hop ambiguity; qualified Cerivastatin/Codeine/Ozempic warnings with 5 citations; `OMIGAPIL` uncalled + `CYSTEINE` refused).
+9. **Ranked Discovery & MCP (`b9`)**: Ranked `STAT6` `influence` (`RUXOLITINIB`, `DUPILUMAB`) beside the 6-tool stdio MCP server.
+10. **Close (`b10`)**: 54 tests (incl. 192-readout exact simple-path oracle), quickstart, and the shared closing disclaimer.
 
-Beat 4, load:
-It loads 70,389 signed gene connections into Relate, the embedded database from Neo4j. Then it asks three questions.
-
-Beat 5, the path:
-One, the path. How does the drug target reach the readout? For Dupilumab, it is two hops. IL4R switches on JAK2. JAK2 switches on STAT6. A paper on every hop.
-
-Beat 6, the pushback:
-Two, the pushback. What fights that path? Twenty-three blocking connections touch those three genes. Fourteen land right on them.
-
-Beat 7, the claim check:
-Three, the claim check. Say the drug works through JAK2. The route through JAK2 is two hops, matching the shortest, so the graph agrees. Say it works through GATA3. Seven hops against two, so the graph says no. The verdict is written back into the graph.
-
-Beat 8, the ladder:
-Then the ladder. Block IL4R and the graph predicts STAT6 goes down. Delete the last link and the call still holds. A backup route carries it.
-
-Beat 9, the limit:
-One honest limit. Look one hop further out and the prediction turns unclear, and the demo says so.
-
-Beat 10, close:
-BrakeCheck. The code and the graph are public at github.com/bionicles/brakecheck. These are predictions from the published graph, not claims about patients.
-
-## On-screen beats
-
-1. Title card: "BrakeCheck. What connects, and what fights back."
-2. Install: a terminal panel with the real install commands from the README: git clone https://github.com/bionicles/brakecheck, cd brakecheck, cargo install --path crates/brakecheck-cli, and the line "brakecheck-cli is now on your path."
-3. The commands: the tool's real top-level help output (brakecheck-cli --help, captured verbatim from the shipped binary, not retyped), shown in full: the four subcommands fetch, load, check, query, plus help, and the --store / --edges options.
-4. Load: 70,389 edges, 7,093 genes, one paper behind every edge. Relate, the embedded database from Neo4j.
-5. Path: first a silent query panel (about 3 seconds, headed "THE QUERY") showing the Q1 Cypher, then the result panel with verbatim terminal output: IL4R -ACTIVATES[PMID:8609418]-> JAK2 -ACTIVATES[PMID:10776786]-> STAT6, 2 hops. The query text is the shipped Q1 from the code (q1_path in crates/brakecheck/src/queries.rs) with the demo values filled in: the parameters $drug and $readout are shown as 'DUPILUMAB' and 'STAT6'.
-6. Pushback, verbatim terminal output: 23 INHIBITS edges touch the path nodes, 14 land directly on a path node, with example lines.
-7. Claim check, verbatim terminal output: JAK2 supported (2 hops vs 2), GATA3 contradicted (7 hops vs 2).
-8. Ladder, verbatim terminal output: block IL4R, STAT6 goes DOWN; delete JAK2 to STAT6, call UNCHANGED, backup route IL4R to IRS1 to PTPN1 to STAT6.
-9. Limit, verbatim terminal output: the honest caveat line, AMBIGUOUS one hop further out.
-10. Close: repo link github.com/bionicles/brakecheck and the quickstart: git clone, cargo build --release, ./target/release/brakecheck-cli check --drug DUPILUMAB --readout STAT6. Closing line: "These are predictions from the published graph, not claims about patients."
-
-## Rules kept
+## Rules Kept
 
 - Plain everyday words. No em dashes anywhere, narration or on-screen.
-- Relate defined at first use. No other acronyms named.
-- Gene symbols go to the voice exactly as written, no phonetic respellings.
-- Reasons before verdict words in the claim beat (hop counts first, then agrees / says no).
-- Graph first, verdicts after.
-- No watermark, no stock footage, no invented numbers, no private-repo references.
+- Relate defined at first use.
+- Gene and drug symbols passed verbatim to narration.
+- Every number and terminal panel pulled programmatically from `scratch/`.
+- Ends with the exact shared disclaimer: *"These are predictions from the published graph, not clinical claims."*

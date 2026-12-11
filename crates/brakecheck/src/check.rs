@@ -75,20 +75,49 @@ pub struct ClaimCheckReport {
     pub written_back: Option<bool>,
 }
 
+/// How the intervention direction on the drug's primary target was determined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectionSource {
+    /// Inferred automatically from a directional Open Targets `TARGETS.action`.
+    InferredFromAction,
+    /// Explicitly supplied by the caller (`--direction -1` or `--direction 1`).
+    UserOverride,
+    /// Target action has no directional sign (e.g. `BINDING AGENT` or missing)
+    /// and caller provided no override; main intervention call is uncalled.
+    UncalledUnknownAction,
+    /// Drug carries conflicting target action signs on this target (both
+    /// activating and inhibiting) and caller provided no override.
+    UncalledConflictingActions,
+}
+
 /// Qualitative sign propagation + 1-hop horizon check + edge-deletion sensitivity
 /// (inspired by Pearl's intervention and counterfactual rungs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LadderReport {
     pub target: String,
-    pub direction: i8,
+    /// Perturbation sign (`Some(-1)` or `Some(1)`), or `None` when the target
+    /// action is unknown/conflicting and the caller supplied no override.
+    pub direction: Option<i8>,
+    pub direction_source: DirectionSource,
     pub direction_inferred: bool,
+    pub direction_overridden: bool,
     /// True if the drug has conflicting Open Targets action signs on `target`
     /// (e.g. both AGONIST and ANTAGONIST, like dilevalol on ADRB2).
     pub conflicting_target_actions: bool,
     pub horizon: usize,
-    pub rung2: Prediction,
-    pub rung2_plus_one: Prediction,
+    /// Main directional prediction (`None` when `direction` is uncalled).
+    pub rung2: Option<Prediction>,
+    /// 1-hop extended horizon check (`None` when `direction` is uncalled).
+    pub rung2_plus_one: Option<Prediction>,
+    /// Edge-deletion sensitivity (`None` when `direction` is uncalled).
     pub rung3: Option<Counterfactual>,
+    /// Labeled hypothetical blockade prediction when `direction` is uncalled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hypothetical_if_blocked: Option<Prediction>,
+    /// Labeled hypothetical activation prediction when `direction` is uncalled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hypothetical_if_activated: Option<Prediction>,
 }
 
 /// Full structured BrakeCheck report returned by [`run_check`].
@@ -160,9 +189,9 @@ pub fn run_check(
         return Err("a hop on the shortest path has no paper reference".into());
     }
 
-    // --- Q2: inbound brakes + outbound inhibits + bounded short feedback loops ---
+    // --- Q2: inbound brakes + outbound inhibits + bounded short feedback cycles ---
     let (brakes, feedback_loops) =
-        queries::q2_pushback_detailed(conn, &path.hops, queries::FEEDBACK_MAX_HOPS)?;
+        queries::q2_pushback_for_path(conn, &path, queries::FEEDBACK_MAX_HOPS)?;
     let brakes_landing_on_path: Vec<Brake> = brakes
         .iter()
         .filter(|b| path.hops.contains(&b.to_gene))
@@ -230,16 +259,19 @@ pub fn run_check(
         let ds = opts.direction.or(inferred_sign).unwrap_or(0);
         (Some(ds), None)
     } else {
-        let (direction, direction_inferred) = match opts.direction {
-            Some(d) => (d, false),
+        let (direction, direction_source) = match opts.direction {
+            Some(d) => (Some(d), DirectionSource::UserOverride),
             None => match inferred_sign {
-                Some(s) => (s, true),
-                None => (-1, false),
+                Some(s) => (Some(s), DirectionSource::InferredFromAction),
+                None if conflicting_target_actions => {
+                    (None, DirectionSource::UncalledConflictingActions)
+                }
+                None => (None, DirectionSource::UncalledUnknownAction),
             },
         };
+        let direction_inferred = direction_source == DirectionSource::InferredFromAction;
+        let direction_overridden = direction_source == DirectionSource::UserOverride;
         let horizon = path.hop_count() + queries::SLACK;
-        let rung2 = ladder::rung2_predict(adj, &target, direction, readout, horizon);
-        let rung2_plus_one = ladder::rung2_predict(adj, &target, direction, readout, horizon + 1);
 
         let remove_pair: Option<(String, String)> = opts.remove_edge.clone().or_else(|| {
             if path.hops.len() >= 2 {
@@ -251,21 +283,40 @@ pub fn run_check(
                 None
             }
         });
-        let rung3 = remove_pair.map(|(from, to)| {
-            ladder::rung3_counterfactual(adj, &target, direction, readout, (&from, &to), horizon)
-        });
+
+        let (rung2, rung2_plus_one, rung3, hyp_block, hyp_act) = match direction {
+            Some(dir) => {
+                let r2 = ladder::rung2_predict(adj, &target, dir, readout, horizon);
+                let r2_plus = ladder::rung2_predict(adj, &target, dir, readout, horizon + 1);
+                let r3 = remove_pair.map(|(from, to)| {
+                    ladder::rung3_counterfactual(adj, &target, dir, readout, (&from, &to), horizon)
+                });
+                (Some(r2), Some(r2_plus), r3, None, None)
+            }
+            None => {
+                // Unknown or conflicting action without user override: do NOT silently
+                // assume blockade; expose two explicitly labeled hypotheticals instead.
+                let hb = ladder::rung2_predict(adj, &target, -1, readout, horizon);
+                let ha = ladder::rung2_predict(adj, &target, 1, readout, horizon);
+                (None, None, None, Some(hb), Some(ha))
+            }
+        };
 
         (
             None,
             Some(LadderReport {
                 target,
                 direction,
+                direction_source,
                 direction_inferred,
+                direction_overridden,
                 conflicting_target_actions,
                 horizon,
                 rung2,
                 rung2_plus_one,
                 rung3,
+                hypothetical_if_blocked: hyp_block,
+                hypothetical_if_activated: hyp_act,
             }),
         )
     };

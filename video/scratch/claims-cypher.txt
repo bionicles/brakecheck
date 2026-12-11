@@ -1,0 +1,6 @@
+{drug: DUPILUMAB, conduit: JAK1, citation: PMID:10776786}
+{drug: DUPILUMAB, conduit: JAK1, citation: PMID:12133952}
+{drug: DUPILUMAB, conduit: JAK1, citation: PMID:26175413}
+{drug: DUPILUMAB, conduit: JAK2, citation: PMID:10776786}
+{drug: DUPILUMAB, conduit: JAK2, citation: PMID:8609418}
+(5 rows)

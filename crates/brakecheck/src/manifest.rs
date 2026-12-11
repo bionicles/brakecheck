@@ -44,12 +44,16 @@ pub struct RunInfo {
     pub command_line: String,
 }
 
-/// The edge file actually read: path, SHA-256 of the bytes
-/// consumed, and its headline counts.
+/// The analyzed signed edge graph: source location, canonical SHA-256
+/// fingerprint of the analyzed graph itself (independent of working
+/// directory), optional raw source-file SHA-256 when an edge file is
+/// also present, and its headline counts.
 #[derive(Debug, Clone, Serialize)]
 pub struct EdgesInput {
     pub path: String,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file_sha256: Option<String>,
     pub edges: usize,
     pub genes: usize,
 }

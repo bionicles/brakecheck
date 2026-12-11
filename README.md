@@ -9,9 +9,10 @@ databases or plain LLM summaries miss the wiring. **BrakeCheck** embeds
 [github.com/relatedb/relate](https://github.com/relatedb/relate)) inside a
 single Rust CLI, Rust library, and **stdio MCP server**, packing **361,434
 biological relationships** — 70,389 literature-backed signed signaling edges,
-7,464 Open Targets drugs, 1,074 approved diseases, 911 FDA safety warnings, 51
-GTEx tissues (264,041 expression edges), and 149,357 embedded aliases — into a
-**6.0 MB** zero-server store shipped right in `store/`.
+7,464 Open Targets drugs, 1,074 approved diseases, 911 FDA safety warnings
+(with regulatory source citations), 51 GTEx tissues (264,041 expression edges),
+and 149,357 embedded aliases — into a **6.2 MB** zero-server store shipped
+right in `store/`.
 
 > **Prediction scope:** *These are predictions from the published graph, not
 > clinical claims.* Everything comes strictly from public OmniPath and Open
@@ -59,8 +60,8 @@ Q2 THE PUSHBACK - what fights this path?
     DAB2IP -INHIBITS[PMID:27858941]-> JAK2
     ...
     short feedback loops (<= 3 return hops between path nodes):
-    JAK2 -ACTIVATES[PMID:26175413]-> JAK1 -ACTIVATES[PMID:12133952]-> IL4R (2 hops, positive feedback return)
-    STAT6 -ACTIVATES[PMID:20006706]-> RHOA -ACTIVATES[PMID:11284700]-> PRKCA -ACTIVATES[PMID:27368100]-> JAK2 (3 hops, positive feedback return)
+    JAK2 -ACTIVATES[PMID:26175413]-> JAK1 -ACTIVATES[PMID:12133952]-> IL4R (2 return hops; return sign +1, positive feedback cycle)
+    STAT6 -ACTIVATES[PMID:20006706]-> RHOA -ACTIVATES[PMID:11284700]-> PRKCA -ACTIVATES[PMID:27368100]-> JAK2 (3 return hops; return sign +1, positive feedback cycle)
 
 Q3 THE CLAIM CHECK - does the graph agree with a stated mechanism?
     claim: 'DUPILUMAB works through JAK1 to reach STAT6' -> supported (recorded in Relate; direct 2 hops, through JAK1 3 hops)
@@ -99,7 +100,7 @@ brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene)-[:ACTIVATES]-
 ## How BrakeCheck uses Relate
 
 Relate is the single runtime engine — not a storage side-car. All 43 MB of
-source JSON files collapse into one **6.0 MB** embedded Relate directory store
+source JSON files collapse into one **6.2 MB** embedded Relate directory store
 (`store/`) queried in-process by every subcommand (`check`, `claims`, `find`,
 `influence`, `query`, `mcp`):
 
@@ -110,21 +111,26 @@ source JSON files collapse into one **6.0 MB** embedded Relate directory store
   Inspect live with `brakecheck-cli query --cypher "SHOW CONSTRAINTS"` and
   `"SHOW INDEXES"`.
 - **Persistent graph memory (`Claim` + `Paper` write-back & recall):** Every
-  `--through <GENE>` verification writes a `(:Claim)` node in an explicit
-  `conn.begin()` / `conn.commit()` transaction, linking `(:Claim)-[:ABOUT]->(:Drug)`,
-  `(:Claim)-[:THROUGH]->(:Gene)`, `(:Claim)-[:FOR_READOUT]->(:Gene)`, and
-  `(:Claim)-[:SUPPORTED_BY | :DIRECT_ROUTE_EVIDENCE]->(:Paper)` with hop counts
-  and UTC timestamp. Later runs of `check` and `claims` recall prior verdicts
-  from the graph.
+  `--through <GENE>` verification distinguishes `supported` (within 1 hop of
+  shortest direct route), `detour` (real longer route exists),
+  `no_conduit_path` (direct route exists, but zero signed paths pass through
+  that conduit — recorded with zero spurious papers), `trivial_endpoint`, and
+  `no path`. Verdicts persist in an explicit `conn.begin()` / `conn.commit()`
+  transaction linking `(:Claim)` to `(:Drug)`, conduit/readout `(:Gene)`, and
+  evidence `(:Paper)` nodes (`SUPPORTED_BY` / `DIRECT_ROUTE_EVIDENCE`), with
+  hop counts and UTC timestamp. Later runs of `check` and `claims` recall prior
+  verdicts across processes.
 - **Read-only safety & writer-lock retry:** Pure reads (`check` without
   `--through`, `claims`, `find`, `influence`, read-only `query`) open Relate
   read-only without touching WAL files; writes acquire the store with brief
   retry on `.relate.writer`.
-- **Unified multi-layer traversals:** Signaling paths, inbound/outbound brakes,
-  bounded short feedback loops (`<= 3` return hops via Cypher `shortestPath`),
-  drug targets, approved indications, deduplicated FDA warnings, GTEx tissue
-  expression (including subunit-intersection expression for 406 OmniPath protein
-  complexes), and alias resolution all live inside Relate.
+- **Unified multi-layer traversals & exact simple paths:** Signaling paths,
+  inbound/outbound brakes, bounded short feedback cycles (`<= 3` return hops
+  with full closed-cycle polarity `forward_sign * return_sign`), exact bounded
+  shortest simple-path forward/inverse sign propagation, drug targets, approved
+  indications, deduplicated FDA warnings with regulatory label citations, GTEx
+  tissue expression (filtering both walked routes and direct hits), and alias
+  resolution all live inside Relate.
 
 ## AI & Agentic Integration (MCP Server + Strict Safety)
 
@@ -198,7 +204,7 @@ Dupilumab). BrakeCheck solves this with **horizon-dominant ranking**:
 
 ## Graph Schema & Measured Counts
 
-| Layer in Relate `store/` (6.0 MB) | Measured count |
+| Layer in Relate `store/` (6.2 MB) | Measured count |
 |---|---|
 | `Gene` nodes | 7,728 (7,093 in OmniPath + 635 out-of-network targets) |
 | Signed signaling edges | 70,389 (`63,747 ACTIVATES`, `6,642 INHIBITS`, all cleaned PubMed IDs) |
@@ -213,7 +219,7 @@ Dupilumab). BrakeCheck solves this with **horizon-dominant ranking**:
 (:Gene {symbol, id, aliases})-[:ACTIVATES|INHIBITS {paper, sources, references, source_count, pmid_count}]->(:Gene)
 (:Drug {id, name, aliases})-[:TARGETS {mechanism, action}]->(:Gene)
 (:Drug)-[:USED_FOR]->(:Disease {id, name, aliases})
-(:Drug)-[:HAS_WARNING]->(:Warning {warning_type, description, toxicity_class, country, year})
+(:Drug)-[:HAS_WARNING]->(:Warning {warning_type, description, toxicity_class, country, efo_term, efo_id, year, references_json})
 (:Gene)-[:EXPRESSED_IN]->(:Tissue {name})
 (:Claim {text, verdict, drug, through, readout, direct_hops, through_hops, recorded_at})-[:ABOUT]->(:Drug)
 (:Claim)-[:THROUGH|FOR_READOUT]->(:Gene)
@@ -228,7 +234,7 @@ brakecheck-cli fetch --out-dir data
 # Or re-run the OmniPath filter offline over the filed raw TSV:
 brakecheck-cli fetch --from-tsv data/omnipath_raw.tsv --out-dir data
 
-# Rebuild the full enriched 6.0 MB Relate store (~15.6 seconds):
+# Rebuild the full enriched 6.2 MB Relate store (~16 seconds):
 brakecheck-cli load
 # Or build a minimal 7-drug unenriched demo store (~1 second):
 brakecheck-cli load --mechanisms data/opentargets_drug_mechanisms.json --no-enrich
@@ -263,20 +269,25 @@ println!("{}", serde_json::to_string_pretty(&report)?);
 cargo test --release --locked
 ```
 
-Runs 49 tests (~30s) covering:
+Runs 54 tests (~1 min) covering:
 - OmniPath ingest & PMID plausibility/glued-pair cleaning across all 70,389 edges.
-- Relate constraints, `RANGE` + Lucene `FULLTEXT` indexes, Q1–Q3, bounded short
-  feedback loops, `Claim` + `Paper` transactional write-back & `recall_claims`,
-  direct 0-hop & multi-target shortest paths, and read-only checks against the
-  shipped `store/`.
-- Qualitative sign propagation, strict simple-path witnesses, edge-deletion
-  sensitivity, `action_sign` pharmacology, protein complex subunit tissue
-  intersection, qualified warnings & deduplication, ranked `STAT6` influence
-  (Ruxolitinib & Dupilumab), compact `drugs.md`, portable `reproduce.sh`, and
+- Relate constraints, `RANGE` + Lucene `FULLTEXT` indexes, Q1–Q3 (`supported`,
+  `detour`, `no_conduit_path`, `trivial_endpoint`, `no path`), closed-cycle
+  feedback polarity (`DORAMAPIMOD -> TAB1`), `Claim` + `Paper` transactional
+  write-back & cross-process `recall_claims`, preserved regulatory warning
+  citations (Ozempic 5 refs), and read-only checks against the shipped `store/`.
+- Exact bounded shortest simple-path parity against an independent exhaustive
+  DFS oracle across cyclic edge-order fixtures and a 192-readout sample of the
+  shipped OmniPath graph (zero missed signs, zero overstated distances).
+- Uncalled unknown/conflicting drug actions (`OMIGAPIL` `BINDING AGENT`) with
+  explicit `--direction -1` override, `edge_not_found` for nonexistent
+  `--remove-edge`, `action_sign` pharmacology, tissue-filtered direct hits
+  (`GLP1R` in `Adipose - Subcutaneous` vs `Heart - Atrial Appendage`), ranked
+  `STAT6` influence, directory-independent graph SHA-256 provenance, and
   byte-for-byte determinism.
 - Strict CLI & MCP resolver safety (`CYSTEINE`, `IGFBP2`, `DUPILUMABB`,
-  `NOTAGENE` refuse silent swaps), missing-store protection, `SIGPIPE` clean
-  piping, and a full stdio JSON-RPC 2.0 MCP server session.
+  `NOTAGENE`), missing-store protection, `SIGPIPE` clean piping, batch JSON
+  `influence`, and same-session MCP write-cache invalidation.
 
 ## Project Layout
 
@@ -285,7 +296,9 @@ Runs 49 tests (~30s) covering:
   `opentargets`; optional `ot_*` bulk converters under `--features ot-convert`).
 - `crates/brakecheck-cli`: `brakecheck-cli` binary (`fetch`, `load`, `check`,
   `claims`, `find`, `query`, `influence`, `mcp`).
-- `store/`: shipped persistent 6.0 MB indexed Relate directory store.
+- `store/`: shipped persistent 6.2 MB indexed Relate directory store.
+- `video/`: programmatic 1920×1080 demo video builder (verbatim capture script,
+  PIL frame renderer, ffmpeg assembler, and narration script).
 - `data/`: filed OmniPath raw TSV + clean `edges.json`, Open Targets 26.12
   layers, demo slice, and [`data/LICENSE-NOTES.md`](data/LICENSE-NOTES.md).
 - `skill/SKILL.md`: agent operating instructions.

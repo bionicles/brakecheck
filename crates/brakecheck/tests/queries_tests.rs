@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use brakecheck::check::{self, CheckOptions};
+use brakecheck::check::{self, CheckOptions, DirectionSource};
 use brakecheck::ladder;
 use brakecheck::omnipath::EdgeFile;
 use brakecheck::opentargets;
@@ -124,10 +124,38 @@ fn demo_pair_against_loaded_store() {
     let (verdict, _) = queries::q3_claim_check(&mut conn, DRUG, "CCL17", "JAK2").expect("q3 ccl17");
     assert_eq!(verdict, Verdict::NoPath);
 
-    // Graph memory recall returns both claims with hop counts, timestamps, and Paper PMIDs.
+    // Nonexistent conduit route must be NoConduitPath (NOT Detour) and attach ZERO papers.
+    let (abat_verdict, abat_detail) =
+        queries::q3_claim_check(&mut conn, DRUG, READOUT, "CCL17").expect("q3 absent conduit");
+    assert_eq!(abat_verdict, Verdict::NoConduitPath);
+    assert_eq!(abat_detail.direct_hops, Some(2));
+    assert_eq!(abat_detail.through_hops, None);
+    let _ = queries::q3_write_back_with_detail(
+        &mut conn,
+        DRUG,
+        READOUT,
+        "CCL17",
+        abat_verdict,
+        abat_detail.direct_hops,
+        abat_detail.through_hops,
+    )
+    .expect("write no_conduit_path");
+    let recalled_absent =
+        queries::recall_claims(&mut conn, Some(DRUG), Some("CCL17"), Some(READOUT), None)
+            .expect("recall absent conduit");
+    assert_eq!(recalled_absent.len(), 1);
+    assert_eq!(recalled_absent[0].verdict, "no_conduit_path");
+    assert_eq!(recalled_absent[0].through_hops, None);
+    assert!(
+        recalled_absent[0].papers.is_empty(),
+        "no_conduit_path must never attach direct-route papers: {:?}",
+        recalled_absent[0].papers
+    );
+
+    // Graph memory recall returns all 3 claims with hop counts, timestamps, and Paper PMIDs.
     let recalled = queries::recall_claims(&mut conn, Some(DRUG), None, Some(READOUT), None)
         .expect("recall claims");
-    assert_eq!(recalled.len(), 2);
+    assert_eq!(recalled.len(), 3);
     let gata = recalled
         .iter()
         .find(|c| c.through == "GATA3")
@@ -249,9 +277,17 @@ fn demo_pair_against_loaded_store() {
         check::run_check(&mut conn, &adj, None, &dupi_opts).expect("run_check dupilumab");
     let dupi_ladder = dupi_rep.ladder.as_ref().expect("2-hop check has ladder");
     assert_eq!(dupi_ladder.target, "IL4R");
-    assert_eq!(dupi_ladder.direction, -1);
+    assert_eq!(dupi_ladder.direction, Some(-1));
+    assert_eq!(
+        dupi_ladder.direction_source,
+        DirectionSource::InferredFromAction
+    );
     assert!(dupi_ladder.direction_inferred);
-    assert_eq!(dupi_ladder.rung2.prediction, "down");
+    assert!(!dupi_ladder.direction_overridden);
+    assert_eq!(
+        dupi_ladder.rung2.as_ref().expect("rung2").prediction,
+        "down"
+    );
     assert_eq!(
         dupi_rep.indications,
         vec![("MONDO_0004980".into(), "atopic eczema".into())]
@@ -263,8 +299,8 @@ fn demo_pair_against_loaded_store() {
     );
     assert_eq!(
         dupi_rep.prior_claims.len(),
-        2,
-        "recalls both persisted claims from Relate"
+        3,
+        "recalls all 3 persisted claims from Relate"
     );
     let json = serde_json::to_string(&dupi_rep).expect("serialize CheckReport");
     assert!(json.contains("DUPILUMAB") && json.contains(brakecheck::DISCLAIMER));
@@ -365,4 +401,72 @@ fn shipped_store_health_fulltext_tissues_warnings_and_claims() {
         !res.rows.is_empty(),
         "pure-Cypher tissue+warning query must return skin-expressed unwarned STAT6 upstream drugs"
     );
+
+    // Ozempic (SEMAGLUTIDE) warning references round-trip directly from Relate (all 5 citations).
+    let sema_w =
+        queries::drug_warnings_from_store(&mut conn, "SEMAGLUTIDE").expect("semaglutide warn");
+    assert_eq!(sema_w.len(), 1);
+    assert_eq!(
+        sema_w[0].references.len(),
+        5,
+        "SEMAGLUTIDE Black Box Warning must preserve all 5 regulatory references in Relate: {:?}",
+        sema_w[0].references
+    );
+
+    // ABAT has zero signed edges: Q3 must return NoConduitPath (through_hops: None), NOT Detour.
+    let (abat_v, abat_d) =
+        queries::q3_claim_check(&mut conn, "DUPILUMAB", "STAT6", "ABAT").expect("q3 ABAT");
+    assert_eq!(abat_v, Verdict::NoConduitPath);
+    assert_eq!(abat_d.direct_hops, Some(2));
+    assert_eq!(abat_d.through_hops, None);
+
+    // OMIGAPIL (BINDING AGENT on GAPDH -> APEX1) must yield UNCALLED without override,
+    // and UserOverride when --direction is supplied explicitly.
+    let (adj, _) = ladder::load_graph_from_store(&mut conn).expect("graph from store");
+    let mut omi_opts = CheckOptions::new("OMIGAPIL", "APEX1");
+    omi_opts.write_back = false;
+    let omi_rep = check::run_check(&mut conn, &adj, None, &omi_opts).expect("OMIGAPIL check");
+    let omi_l = omi_rep.ladder.as_ref().expect("1-hop ladder");
+    assert_eq!(omi_l.direction, None);
+    assert_eq!(
+        omi_l.direction_source,
+        DirectionSource::UncalledUnknownAction
+    );
+    assert!(!omi_l.direction_inferred);
+    assert!(!omi_l.direction_overridden);
+    assert!(omi_l.rung2.is_none());
+    assert_eq!(
+        omi_l.hypothetical_if_blocked.as_ref().unwrap().prediction,
+        "down"
+    );
+    assert_eq!(
+        omi_l.hypothetical_if_activated.as_ref().unwrap().prediction,
+        "up"
+    );
+
+    let mut omi_override = CheckOptions::new("OMIGAPIL", "APEX1");
+    omi_override.direction = Some(-1);
+    omi_override.write_back = false;
+    let omi_rep2 =
+        check::run_check(&mut conn, &adj, None, &omi_override).expect("OMIGAPIL override");
+    let omi_l2 = omi_rep2.ladder.as_ref().expect("override ladder");
+    assert_eq!(omi_l2.direction, Some(-1));
+    assert_eq!(omi_l2.direction_source, DirectionSource::UserOverride);
+    assert!(!omi_l2.direction_inferred);
+    assert!(omi_l2.direction_overridden);
+    assert_eq!(omi_l2.rung2.as_ref().unwrap().prediction, "down");
+
+    // DORAMAPIMOD -> TAB1: forward MAPK14 -INHIBITS-> TAB1 (-1), return TAB1 -ACTIVATES-> MAPK14 (+1)
+    // => closed cycle polarity must be NEGATIVE (-1).
+    let mut dora_opts = CheckOptions::new("DORAMAPIMOD", "TAB1");
+    dora_opts.write_back = false;
+    let dora_rep = check::run_check(&mut conn, &adj, None, &dora_opts).expect("DORAMAPIMOD check");
+    let fl = dora_rep
+        .feedback_loops
+        .iter()
+        .find(|f| f.from == "TAB1" && f.to == "MAPK14")
+        .expect("TAB1 -> MAPK14 feedback loop");
+    assert_eq!(fl.forward_sign, -1);
+    assert_eq!(fl.return_sign, 1);
+    assert_eq!(fl.cycle_sign, -1, "closed cycle polarity must be negative");
 }

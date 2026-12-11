@@ -1,0 +1,26 @@
+=== BrakeCheck: CERIVASTATIN -> HMGCR ===
+
+SAFETY WARNING [WITHDRAWN] (Open Targets drug_warning in Relate):
+    - Withdrawn (2001; Worldwide; musculoskeletal toxicity, nephrotoxicity; increased risk of rhabdomyolysis)
+
+CONTEXT: target HMGCR (INHIBITOR); approved for: cardiovascular disorder, hyperlipidemia
+
+Q1 THE PATH - how does the drug's target reach the readout?
+    HMGCR (direct target)
+    (0 hops: drug directly targets the readout itself)
+
+Q2 THE PUSHBACK - what fights this path?
+    4 inbound INHIBITS edges land on path nodes (0 outbound INHIBITS leave path nodes):
+    AMFR -INHIBITS[PMID:25003069]-> HMGCR
+    PRKAA1_PRKAA2_PRKAB1_PRKAB2_PRKAG1_PRKAG2_PRKAG3 -INHIBITS[PMID:2369897]-> HMGCR
+    PRKACA -INHIBITS[PMID:2369897]-> HMGCR
+    SYVN1 -INHIBITS[PMID:14593114]-> HMGCR
+    short feedback loops (<= 3 return hops between path nodes): none
+
+Q3 THE CLAIM CHECK - does the graph agree with a stated mechanism?
+    (no mechanism claim supplied; pass --through <GENE> to test a conduit and record it in Relate)
+
+DIRECT TARGET ACTION (0 hops - sign propagation not needed):
+    CERIVASTATIN directly targets HMGCR -> DOWN (direct inhibition/blockade)
+
+These are predictions from the published graph, not clinical claims.

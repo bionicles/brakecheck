@@ -8,7 +8,7 @@ description: Operate BrakeCheck via CLI (`brakecheck-cli`) or stdio MCP server (
 ## What it is
 
 BrakeCheck embeds **Relate** (Neo4j's embeddable graph database) in-process over
-a single 6.0 MB persistent directory store (`store/`) containing **361,434
+a single 6.2 MB persistent directory store (`store/`) containing **361,434
 relationships** across 7 entity layers:
 
 - **7,728** `Gene` nodes (7,093 in OmniPath + 635 out-of-network drug targets)
@@ -87,20 +87,35 @@ brakecheck-cli query --cypher "MATCH (d:Drug)-[:TARGETS]->(t:Gene)-[:ACTIVATES]-
    missing entities (`DUPILUMABB`, `CYSTEINE`, `IGFBP2`, `NOTAGENE`) return an error with
    in-kind suggestions — NEVER guess or silently substitute a different drug or gene.
 2. **Claim verdicts are precise:**
-   - `supported`: shortest route through conduit X is within `direct_hops + 1`.
-   - `detour`: a route through X exists, but a strictly shorter direct route exists
-     (do NOT say "disproved" — say "detour / not on the near-shortest route").
+   - `supported`: shortest route through conduit X is within `direct_hops + 1`
+     (linked via `SUPPORTED_BY` to the conduit-route papers).
+   - `detour`: a route through X EXISTS (`through_hops != null`), but a strictly
+     shorter direct route exists (linked via `DIRECT_ROUTE_EVIDENCE` to the
+     shorter direct-route papers — do NOT say "disproved").
+   - `no_conduit_path`: a direct route to the readout exists, but NO signed path
+     passes through conduit X (`through_hops == null`; recorded with zero papers).
    - `trivial_endpoint`: X is already the drug's direct target or the readout itself.
-   - `no path`: no directed signed path exists in this dataset (not proof of biological absence).
-3. **Sign algebra & horizon horizon-dominance:** Net effect is `action_sign * path_sign`
-   (two inhibitions make an activation). On dense signaling graphs, longer opposing detours
+   - `no path`: no directed signed path exists from any drug target to the readout.
+3. **Unknown or conflicting drug actions are uncalled:** When a drug's Open Targets
+   action has no directional sign (e.g. `BINDING AGENT` on `OMIGAPIL`) or conflicts
+   (`AGONIST` + `ANTAGONIST`), `ladder.direction` and `ladder.rung2` are `null`,
+   with two explicitly labeled hypotheticals (`hypothetical_if_blocked`,
+   `hypothetical_if_activated`). Pass `--direction -1` or `--direction 1` to run a
+   specific directional intervention.
+4. **Tissue filtering applies to direct hits too:** Under `--tissue <NAME>`, both
+   upstream walked routes AND direct 0-hop hits require a filed GTEx expression
+   edge in that tissue (`readout_expressed_in_tissue`).
+5. **Sign algebra & horizon dominance:** Net effect is `action_sign * path_sign`
+   (two inhibitions make an activation). Closed feedback cycle polarity is
+   `forward_sign * return_sign`. On dense signaling graphs, longer opposing detours
    often exist at 3–6 hops: always cite both `shortest_hops` and `opposing_hops` (`margin`),
    and report immediate same-hop ties (`margin == 0`) or ambiguous horizons honestly.
-4. **Safety warnings travel with hits:** Always preserve `[WITHDRAWN]`, regionally qualified
-   `[WITHDRAWN (Country1, Country2)]`, and `[BLACK BOX WARNING]` tags alongside any candidate.
-5. **Direct 0-hop hits skip sign propagation:** When a drug directly targets the readout
+6. **Safety warnings and citations travel with hits:** Always preserve `[WITHDRAWN]`,
+   regionally qualified `[WITHDRAWN (Country1, Country2)]`, `[BLACK BOX WARNING]`,
+   and the preserved regulatory `references` URLs/IDs alongside any candidate.
+7. **Direct 0-hop hits skip sign propagation:** When a drug directly targets the readout
    (e.g. `SEMAGLUTIDE -> GLP1R`, `CERIVASTATIN -> HMGCR`), read `direct_action_sign` (`ladder`
    is `null`).
-6. **Disclaimer:** Prediction outputs carry the single shared line:
+8. **Disclaimer:** Prediction outputs carry the single shared line:
    `These are predictions from the published graph, not clinical claims.`
    Always scope commentary to the published wiring ("in the published OmniPath/Open Targets graph, …").

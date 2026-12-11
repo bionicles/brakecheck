@@ -1,0 +1,3 @@
+exit=1
+error: no exact drug matches 'CYSTEINE' (will not auto-substitute); did you mean:
+  OXYBUTYNIN (drug) [CHEMBL1231] (via alias: Cystrin) (distance 2)

@@ -1,0 +1,15 @@
+=== BrakeCheck graph memory: 4 stored claim(s) ===
+
+[no_conduit_path] DUPILUMAB works through ABAT to reach STAT6
+    direct 2 hops, through ABAT no path; recorded: 2026-12-11T04:13:38Z
+[detour] DUPILUMAB works through GATA3 to reach STAT6
+    direct 2 hops, through GATA3 7 hops; recorded: 2026-12-11T04:13:38Z
+    evidence papers: PMID:10776786, PMID:8609418
+[supported] DUPILUMAB works through JAK1 to reach STAT6
+    direct 2 hops, through JAK1 3 hops; recorded: 2026-12-11T04:13:38Z
+    evidence papers: PMID:10776786, PMID:12133952, PMID:26175413
+[supported] DUPILUMAB works through JAK2 to reach STAT6
+    direct 2 hops, through JAK2 2 hops; recorded: 2026-12-11T04:09:10Z
+    evidence papers: PMID:10776786, PMID:8609418
+
+These are predictions from the published graph, not clinical claims.
